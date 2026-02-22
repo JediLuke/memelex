@@ -219,13 +219,23 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, {:ok, new_t_state}, new_t_state}
       end
 
-      def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{} = _a} = t_state) do
-        # save the tidbit as active in the *actual* memex (hard disk)
+      def handle_call(:activate, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) do
+        # Already active, just return current state
+        {:reply, {:ok, t_state}, t_state}
+      end
+
+      def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{status: :active} = _a} = t_state) do
+        # save the tidbit as inactive in the *actual* memex (hard disk)
         # this will then broadcast a tidbit_saved event that flamelex needs
         # to catch & propagate
         {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_status: :inactive})
 
         {:reply, {:ok, new_t_state}, new_t_state}
+      end
+
+      def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{status: :inactive}} = t_state) do
+        # Already inactive, just return current state
+        {:reply, {:ok, t_state}, t_state}
       end
 
       def handle_call(:get_state, _from, state) do
@@ -400,15 +410,42 @@ defmodule Memelex.Agents.Behaviour do
       #   {:noreply, new_state}
       # end
 
+      @max_history_entries 50
+
+      @doc false
+      # opts: [input: term, output: term, notes: String.t | nil]
+      defp append_to_history(%Agent{history: history} = agent, phase, opts) do
+        entry = %{
+          "phase" => to_string(phase),
+          "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+          "input" => safe_inspect(opts[:input]),
+          "output" => safe_inspect(opts[:output]),
+          "notes" => opts[:notes] || ""
+        }
+        new_history = [entry | (history || [])] |> Enum.take(@max_history_entries)
+        %{agent | history: new_history}
+      end
+
+      defp safe_inspect(nil), do: ""
+      defp safe_inspect(term) do
+        inspect(term, limit: 200, printable_limit: 500)
+      rescue
+        _ -> "<<uninspectable>>"
+      end
+
+      # Extract data and optional notes from callback results.
+      # Callbacks can return {:ok, data} or {:ok, data, notes}
+      defp extract_result({:ok, data, notes}) when is_binary(notes), do: {:ok, data, notes}
+      defp extract_result({:ok, data}), do: {:ok, data, nil}
+      defp extract_result({:error, _} = err), do: err
+
       def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :perceive} = ag_state} = state) do
-        IO.puts "HANDLING NUDGE CALL"
-        case perceive(state) do
-          {:ok, percepts} ->
+        case extract_result(perceive(state)) do
+          {:ok, percepts, notes} ->
             Logger.info "finished perceiving... #{inspect percepts}"
             agent_state = %{ag_state|percepts: percepts, loop_phase: :plan}
-            # IO.inspect(agent_state, label: "AG AG AG AG AG")
+              |> append_to_history(:perceive, input: ag_state.evaluation, output: percepts, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
-            # IO.puts "FINIDSHED SAVOING.... #{inspect new_t_state}"
             {:noreply, new_t_state}
 
           {:error, reason} ->
@@ -418,14 +455,11 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :plan} = ag_state} = state) do
-        IO.puts "HANDLING NUDGE CALL to PLAN"
-        case plan(state) do
-          {:ok, plans} ->
-            # Logger.info "finished perceiving... #{inspect percepts}"
+        case extract_result(plan(state)) do
+          {:ok, plans, notes} ->
             agent_state = %{ag_state|plans: plans, loop_phase: :act}
-            # IO.inspect(agent_state, label: "AG AG AG AG AG")
+              |> append_to_history(:plan, input: ag_state.percepts, output: plans, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
-            # IO.puts "FINIDSHED SAVOING.... #{inspect new_t_state}"
             {:noreply, new_t_state}
 
           {:error, reason} ->
@@ -435,10 +469,10 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :act} = ag_state} = state) do
-        IO.puts "HANDLING NUDGE CALL to ACT"
-        case act(state) do
-          {:ok, results} ->
+        case extract_result(act(state)) do
+          {:ok, results, notes} ->
             agent_state = %{ag_state|results: results, loop_phase: :adapt}
+              |> append_to_history(:act, input: ag_state.plans, output: results, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
             {:noreply, new_t_state}
 
@@ -449,10 +483,10 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :adapt} = ag_state} = state) do
-        IO.puts "HANDLING NUDGE CALL to ADAPT"
-        case adapt(state) do
-          {:ok, evaluation} ->
+        case extract_result(adapt(state)) do
+          {:ok, evaluation, notes} ->
             agent_state = %{ag_state|evaluation: evaluation, loop_phase: :perceive}
+              |> append_to_history(:adapt, input: ag_state.results, output: evaluation, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
             {:noreply, new_t_state}
 
@@ -474,13 +508,16 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       # Core Activation Workflow - FIVE (Framework for Iterative Voluntas Execution)
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :perceive}} = state) do
-        case perceive(state) do
-          {:ok, percepts} ->
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :perceive} = agent} = state) do
+        case extract_result(perceive(state)) do
+          {:ok, percepts, notes} ->
             Logger.info "finished perceiving..."
-            save_state(state)
-            schedule_work_loop(state)
-            {:noreply, %{state|percepts: percepts, loop_phase: :plan}}
+            new_agent = %{agent | percepts: percepts, loop_phase: :plan}
+              |> append_to_history(:perceive, input: agent.evaluation, output: percepts, notes: notes)
+            new_state = %{state | data: new_agent}
+            save_state(new_state)
+            schedule_work_loop(new_state)
+            {:noreply, new_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
@@ -488,12 +525,16 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :plan}} = state) do
-        case plan(state) do
-          {:ok, plans} ->
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :plan} = agent} = state) do
+        case extract_result(plan(state)) do
+          {:ok, plans, notes} ->
             Logger.info "finished planning..."
-            schedule_work_loop(state)
-            {:noreply, %{state|plans: plans, loop_phase: :act}}
+            new_agent = %{agent | plans: plans, loop_phase: :act}
+              |> append_to_history(:plan, input: agent.percepts, output: plans, notes: notes)
+            new_state = %{state | data: new_agent}
+            save_state(new_state)
+            schedule_work_loop(new_state)
+            {:noreply, new_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
@@ -502,12 +543,16 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       # act out each plan in it's own work cycle
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, plans: [p], loop_phase: :act}} = state) do
-        case act(state) do
-          {:ok, results} ->
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, plans: [_p], loop_phase: :act} = agent} = state) do
+        case extract_result(act(state)) do
+          {:ok, results, notes} ->
             Logger.info "finished acting..."
-            schedule_work_loop(state)
-            {:noreply, %{state|results: results, loop_phase: :adapt}}
+            new_agent = %{agent | results: results, loop_phase: :adapt}
+              |> append_to_history(:act, input: agent.plans, output: results, notes: notes)
+            new_state = %{state | data: new_agent}
+            save_state(new_state)
+            schedule_work_loop(new_state)
+            {:noreply, new_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
@@ -515,13 +560,17 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :adapt}} = state) do
-        case adapt(state) do
-          {:ok, evaluation} ->
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :adapt} = agent} = state) do
+        case extract_result(adapt(state)) do
+          {:ok, evaluation, notes} ->
             Logger.info "finished adapting..."
             #TODO here make a log entry for each finished loop
-            schedule_work_loop(state)
-            {:noreply, %{state|evaluation: evaluation, loop_phase: :perceive}}
+            new_agent = %{agent | evaluation: evaluation, loop_phase: :perceive}
+              |> append_to_history(:adapt, input: agent.results, output: evaluation, notes: notes)
+            new_state = %{state | data: new_agent}
+            save_state(new_state)
+            schedule_work_loop(new_state)
+            {:noreply, new_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
@@ -529,9 +578,8 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{} = agent_s} = state) do
-        IO.puts "\n\n\nijwseoijsefoisjefoesijfoesijfesoifj #{inspect agent_s}"
-        Logger.debug("#{__MODULE__} can't do work because we're inactive...")
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{}} = state) do
+        Logger.debug("#{__MODULE__} received :work but no matching clause (check status/phase)")
         {:noreply, state}
       end
 
@@ -817,6 +865,10 @@ defmodule Memelex.Agents.Behaviour do
       # def terminate(_reason, _state), do: :ok
 
       # TODO this updates the memex but it doesnt cause a refresh of the agent! The agent will still have the old state until we restart the memex if we dont fix this!!
+      def save_state(%Memelex.TidBit{data: %Agent{} = agent_data} = tidbit) do
+        Memelex.My.Wiki.update(tidbit, %{data: agent_data})
+      end
+
       def save_state(%Agent{} = new_state) do
         # t = tidbit()
         # new_data = %{t.data | state: state}

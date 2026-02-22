@@ -23,7 +23,6 @@ defmodule Memelex.Utils.WikiManagement do
 
     case state.wiki |> Enum.find(&(&1.uuid == this_uuid)) do
       %{uuid: ^this_uuid} ->
-        IO.puts "GOT UUID TO OVERWRITE #{this_uuid}"
         new_wiki =
           state.wiki
           |> Enum.map(fn

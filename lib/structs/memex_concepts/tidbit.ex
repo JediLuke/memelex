@@ -584,8 +584,6 @@ defmodule Memelex.TidBit do
 
     # %{tidbit | meta: %{tidbit.data | items: new_items}}
 
-    IO.puts "HERE ADD SOME META TO #{inspect tidbit.meta}"
-
     new_meta =
       case m = tidbit.meta do
         # [] ->

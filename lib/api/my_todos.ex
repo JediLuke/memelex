@@ -642,11 +642,8 @@ defmodule Memelex.My.TODOs do
   end
 
   def set_status(%Memelex.TidBit{} = todo, status) do
-    # {:ok, updated_todo} = Memelex.My.Wiki.update(todo, %{"status" => status})
-    # updated_todo
-
-      IO.inspect(status, label: "BUNK STATUS???")
-      todo
+    {:ok, updated_todo} = Memelex.My.Wiki.update(todo, %{"status" => status})
+    updated_todo
   end
 
   def set_priority(%Memelex.TidBit{} = todo, p) when is_integer(p) and p >= 1 do

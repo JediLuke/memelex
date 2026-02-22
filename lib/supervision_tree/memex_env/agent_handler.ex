@@ -1,4 +1,11 @@
 defmodule Memelex.AgentHandler do
+  @moduledoc """
+  Handles agent lifecycle in memelex.
+
+  Now delegates to Quicksilver.Agents.Manager for proper supervision.
+  Agents are stored as TidBits in memelex but run under quicksilver's
+  DynamicSupervisor.
+  """
   use GenServer
   require Logger
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
@@ -18,9 +25,14 @@ defmodule Memelex.AgentHandler do
     GenServer.call(__MODULE__, :boot_agents)
   end
 
+  @doc """
+  List all running agents via quicksilver.
+  """
+  def list_running_agents do
+    Quicksilver.Agents.Manager.list_agents()
+  end
+
   def init(initial_state) do
-    # TODO trap exits so that if an Gent crashes it's just that agent
-    # TODO move this to a real supervisor I guess... a DynamicUpservisor
     Process.flag(:trap_exit, true)
     Process.send_after(self(), :boot_agents, @boot_lag)
     {:ok, initial_state}
@@ -80,11 +92,15 @@ defmodule Memelex.AgentHandler do
     :ok
   end
 
-  # look in the Memex for all the agents, and boot them
+  # look in the Memex for all the agents, and boot them (only active ones)
   defp boot_custom_agents(_memex_env) do
     if boot_custom_agents?() do
       Memelex.My.Agents.all()
+      |> Enum.filter(fn %Memelex.TidBit{data: %Agent{status: status}} ->
+        status == :active
+      end)
       |> Enum.each(fn %Memelex.TidBit{data: %Agent{} = agent} ->
+        Logger.info("Auto-booting active agent: #{agent.name}")
         do_boot_agent(agent)
       end)
     else
@@ -97,32 +113,59 @@ defmodule Memelex.AgentHandler do
   defp do_boot_agent(%Agent{config: %{"mfa" => {agent_mod, :start_link, [args]}}} = agent) do
     Logger.debug("#{__MODULE__} attempting to boot #{agent.name}...")
 
-
-    # # {:ok, _pid} = agent_mod.start_link(args)
-    # # {:error, {:already_started, #PID<0.1911.0>}}
-
-    # # TODO figure out how to handle boot failures...
-    # agent_mod.start_link(args)
-
-    # {:module, ^agent_mod} = Code.ensure_loaded(agent_mod)
-    case Code.ensure_loaded(agent_mod) do
-      {:module, ^agent_mod} ->
+    case ensure_agent_module_loaded(agent_mod, agent) do
+      {:ok, ^agent_mod} ->
         Logger.debug("#{__MODULE__} successfully loaded #{agent_mod}.")
 
-        # TODO check that this Agent hasn't already been booted?? Mayube the ELixir process name conflict will prevent this?>?
-        case agent_mod.start_link(args) do
-          {:ok, _} ->
-            Logger.debug("#{__MODULE__} successfully booted #{agent_mod}.")
+        # Merge stored status into args so the agent starts with correct state
+        args_with_status = Keyword.merge(args, [status: agent.status])
+
+        # Use quicksilver's Manager for proper supervision
+        case Quicksilver.Agents.Manager.start_agent(agent_mod, args_with_status) do
+          {:ok, pid} ->
+            Logger.debug("#{__MODULE__} successfully booted #{agent_mod} (pid: #{inspect(pid)})")
 
           {:error, {:already_started, _}} ->
-            Logger.warn("#{__MODULE__} tried to boot #{agent_mod} but it was already running.")
+            Logger.warning("#{__MODULE__} tried to boot #{agent_mod} but it was already running.")
+
+          {:error, reason} ->
+            Logger.error("#{__MODULE__} failed to boot #{agent_mod}: #{inspect(reason)}")
         end
 
+      {:error, reason} ->
+        Logger.error("#{__MODULE__} unable to load #{agent_mod}: #{inspect(reason)}")
+    end
+  end
+
+  # Load the agent module, compiling from file if necessary
+  defp ensure_agent_module_loaded(agent_mod, agent_data) do
+    case Code.ensure_loaded(agent_mod) do
+      {:module, ^agent_mod} ->
+        {:ok, agent_mod}
+
       {:error, :nofile} ->
-        Logger.debug("#{__MODULE__} unable to load #{agent_mod} because it doesn't exist.")
+        # Module not loaded, try to load from file
+        memex_env = Memelex.Environment.get_environment()
+        tag = agent_data.tag || agent_data.name |> String.downcase() |> String.replace(" ", "_")
+        agents_dir = Path.join(memex_env.memex_directory, "agents")
+        file_path = Path.join(agents_dir, "#{tag}.ex")
+
+        if File.exists?(file_path) do
+          Logger.debug("#{__MODULE__} compiling agent from file: #{file_path}")
+          case Code.compile_file(file_path) do
+            [{^agent_mod, _bytecode} | _] ->
+              {:ok, agent_mod}
+            [] ->
+              {:error, :compilation_failed}
+            _ ->
+              {:error, :module_mismatch}
+          end
+        else
+          {:error, {:file_not_found, file_path}}
+        end
 
       {:error, reason} ->
-        Logger.error("#{__MODULE__} unable to load #{agent_mod}. #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
@@ -131,10 +174,11 @@ defmodule Memelex.AgentHandler do
       }) do
     case Process.whereis(agent_mod) do
       nil ->
-        Logger.warn("Unable to stop agent #{agent_mod} because it's not running.")
+        Logger.warning("Unable to stop agent #{agent_mod} because it's not running.")
 
       pid ->
-        GenServer.stop(pid)
+        # Use quicksilver's Manager to stop
+        Quicksilver.Agents.Manager.stop_agent(pid)
     end
   end
 

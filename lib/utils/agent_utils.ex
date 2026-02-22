@@ -199,7 +199,7 @@ defmodule Memelex.Utils.AgentUtils do
       def tag, do: "#{to_snake_case(agent_name)}"
 
       def do_work(state) do
-        IO.puts "#{agent_name} is doing work!"
+        # Default do_work - override in your agent
         {:ok, state}
       end
     end

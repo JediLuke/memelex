@@ -47,7 +47,7 @@ defmodule Memelex.WikiServer do
   end
 
   def handle_call(:list_all_tidbits, _from, state) do
-    IO.puts("DEPRECATE MEEEEE")
+    # TODO: deprecate this in favor of :list_all
     {:reply, {:ok, state.wiki}, state}
   end
 
@@ -136,8 +136,6 @@ defmodule Memelex.WikiServer do
   end
 
   def handle_call({:modify_tidbit, %Memelex.TidBit{} = tidbit, args}, _from, state) do
-    IO.inspect(tidbit)
-    IO.inspect(args)
     case Wormhole.capture(modify_tidbit_fn(state, tidbit, args), crush_report: true) do
       {:ok, {saved_tidbit, new_wiki}} ->
         {:reply, {:ok, saved_tidbit}, %{state | wiki: new_wiki}}
@@ -149,7 +147,7 @@ defmodule Memelex.WikiServer do
   end
 
   def handle_call({:update_tidbit, %Memelex.TidBit{} = tidbit, updates}, from, state) do
-    IO.puts("UPDATE??? CALL MODIFY!!!")
+    # TODO: deprecate :update_tidbit in favor of :modify_tidbit
     handle_call({:modify_tidbit, %Memelex.TidBit{} = tidbit, updates}, from, state)
   end
 
@@ -236,9 +234,9 @@ defmodule Memelex.WikiServer do
   def modify_tidbit_fn(state, %Memelex.TidBit{} = tidbit, args) do
     fn ->
       modified_tidbit = Memelex.TidBit.modify(tidbit, args)
-      IO.inspect(modified_tidbit, label: "AFTER THE MODS\n\n")
+      # IO.inspect(modified_tidbit, label: "AFTER THE MODS\n\n")
       {:ok, saved_tidbit, new_wiki} = WikiManagement.save_tidbit(state, modified_tidbit)
-      IO.inspect(saved_tidbit, label: "\n\nafter the save \n\n")
+      # IO.inspect(saved_tidbit, label: "\n\nafter the save \n\n")
       Memelex.Fluxus.event({:tidbit_saved, saved_tidbit})
 
       {saved_tidbit, new_wiki}

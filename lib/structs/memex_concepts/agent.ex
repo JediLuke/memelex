@@ -36,7 +36,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           percepts: [],
           plans: [],
           results: [],
-          evaluation: []
+          evaluation: [],
+          history: list(map())
         }
 
   use StructAccess
@@ -56,7 +57,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
     :percepts,
     :plans,
     :results,
-    :evaluation
+    :evaluation,
+    history: []
   ]
 
   # NOTE this has to go *after* we've defined the struct
@@ -108,6 +110,7 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
       plans: args["plans"] || [],
       results: args["results"] || [],
       evaluation: args["evaluation"] || [],
+      history: args["history"] || [],
     }
   end
 

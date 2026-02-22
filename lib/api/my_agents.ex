@@ -28,16 +28,142 @@ defmodule Memelex.My.Agents do
     Memelex.AgentHandler.boot_agent(agent)
   end
 
-  def activate(agent) do
+  @doc """
+  Activate an agent - loads module, starts GenServer process, then asks the agent
+  to activate itself (updating its internal state and persisting to memex).
+  The agent's internal state is the source of truth.
+  """
+  def activate(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, :start_link, args}}} = agent_data} = _tidbit) do
+    require Logger
 
+    # First, ensure the module is loaded (load from file if needed)
+    case ensure_agent_module_loaded(agent_mod, agent_data) do
+      {:ok, ^agent_mod} ->
+        # Module loaded, now try to start the agent
+        case Quicksilver.Agents.Manager.start_agent(agent_mod, args) do
+          {:ok, pid} ->
+            Logger.info("Agent #{agent_data.name} started successfully (pid: #{inspect(pid)})")
+            # Ask the agent to activate itself - it will update its internal state and save to memex
+            GenServer.call(agent_mod, :activate)
+
+          {:error, {:already_started, _pid}} ->
+            Logger.info("Agent #{agent_data.name} was already running, asking it to activate")
+            # Already running, just ask it to activate
+            GenServer.call(agent_mod, :activate)
+
+          {:error, reason} ->
+            Logger.error("Failed to start agent #{agent_data.name}: #{inspect(reason)}")
+            {:error, {:start_failed, reason}}
+        end
+
+      {:error, reason} ->
+        Logger.error("Failed to load module for agent #{agent_data.name}: #{inspect(reason)}")
+        {:error, {:module_load_failed, reason}}
+    end
   end
 
+  def activate(%Memelex.TidBit{data: %Agent{}} = _tidbit) do
+    # Agent without proper MFA config
+    {:error, :invalid_agent_config}
+  end
+
+  def activate(%{data: %Agent{}} = tidbit) do
+    # Handle map-style tidbit
+    activate(struct(Memelex.TidBit, tidbit))
+  end
+
+  def activate(_), do: {:error, :invalid_agent}
+
+  # Load the agent module, compiling from file if necessary
+  defp ensure_agent_module_loaded(agent_mod, agent_data) do
+    case Code.ensure_loaded(agent_mod) do
+      {:module, ^agent_mod} ->
+        {:ok, agent_mod}
+
+      {:error, :nofile} ->
+        # Module not loaded, try to load from file
+        memex_env = Memelex.Environment.get_environment()
+        tag = agent_data.tag || agent_data.name |> String.downcase() |> String.replace(" ", "_")
+        agents_dir = Path.join(memex_env.memex_directory, "agents")
+        file_path = Path.join(agents_dir, "#{tag}.ex")
+
+        if File.exists?(file_path) do
+          case Code.compile_file(file_path) do
+            [{^agent_mod, _bytecode} | _] ->
+              {:ok, agent_mod}
+            [] ->
+              {:error, :compilation_failed}
+            _ ->
+              {:error, :module_mismatch}
+          end
+        else
+          {:error, :file_not_found}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Deactivate an agent - asks the agent to deactivate itself (updating its internal state
+  and persisting to memex), then optionally stops the process.
+  The agent's internal state is the source of truth.
+  """
+  def deactivate(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, :start_link, _args}}}} = tidbit) do
+    require Logger
+
+    # First, ask the running agent to deactivate itself
+    # This updates the agent's internal state and saves to memex
+    result =
+      try do
+        GenServer.call(agent_mod, :deactivate)
+      catch
+        :exit, {:noproc, _} ->
+          # Agent process not running, just update the TidBit directly
+          Logger.warn("Agent process not running, updating TidBit directly")
+          updated_agent = %{tidbit.data | status: :inactive}
+          updated_tidbit = %{tidbit | data: updated_agent}
+          Memelex.My.Wiki.save(updated_tidbit)
+          {:ok, updated_tidbit}
+
+        :exit, reason ->
+          Logger.error("Failed to deactivate agent: #{inspect(reason)}")
+          {:error, reason}
+      end
+
+    # Optionally stop the agent process after deactivation
+    try do
+      Memelex.AgentHandler.stop_agent(tidbit)
+    catch
+      :exit, _ -> :ok
+    end
+
+    result
+  end
+
+  def deactivate(%Memelex.TidBit{data: %Agent{} = agent_data} = tidbit) do
+    # Agent without proper MFA config - just update the TidBit directly
+    updated_agent = %{agent_data | status: :inactive}
+    updated_tidbit = %{tidbit | data: updated_agent}
+    Memelex.My.Wiki.save(updated_tidbit)
+    {:ok, updated_tidbit}
+  end
+
+  def deactivate(%{data: %Agent{}} = tidbit) do
+    # Handle map-style tidbit
+    deactivate(struct(Memelex.TidBit, tidbit))
+  end
+
+  def deactivate(_), do: {:error, :invalid_agent}
+
   def new(%{"name" => name} = args) do
-    # agent_name = to_camel_case(name)
+    # Capitalize name for valid Elixir module name
+    capitalized_name = to_camel_case(name)
 
     # NOTE we need to put "Elixir." in front of the module name because we use String.to_existing_atom
-    # later down the line, and that atom must start with ELixir. for it to already exist
-    agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> name)
+    # later down the line, and that atom must start with Elixir. for it to already exist
+    agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
     # agent_module = "Elixir.Memelex.My.Agents." <> name
 
     config =
