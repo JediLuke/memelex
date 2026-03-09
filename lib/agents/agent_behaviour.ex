@@ -2596,13 +2596,12 @@ defmodule Memelex.Agents.Behaviour do
         count > 0 and rem(count, 5) == 0
       end
 
-      @doc "Return the calibrate tier based on cycle count: :calibrate_20, :calibrate_5, or nil."
+      @doc "Return the calibrate tier based on cycle count: :calibrate_20 or :calibrate_5. Always returns a valid tier — if calibrate is running, it does real work."
       def calibrate_tier(%Agent{config: config}) do
         count = get_in(config || %{}, ["cycle_count"]) || 0
         cond do
           count > 0 and rem(count, 20) == 0 -> :calibrate_20
-          count > 0 and rem(count, 5) == 0 -> :calibrate_5
-          true -> nil
+          true -> :calibrate_5
         end
       end
 
