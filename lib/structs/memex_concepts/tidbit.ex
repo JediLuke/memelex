@@ -336,6 +336,16 @@ defmodule Memelex.TidBit do
     %{tidbit|data: new_agent}
   end
 
+  def modify(%__MODULE__{data: %Agent{} = agent} = tidbit, %{agent_run_policy: new_policy}) when is_map(new_policy) do
+    new_agent = %{agent | run_policy: new_policy}
+    %{tidbit | data: new_agent}
+  end
+
+  def modify(%__MODULE__{data: %Agent{} = agent} = tidbit, %{agent_config: new_config}) when is_map(new_config) do
+    merged = Map.merge(agent.config || %{}, new_config)
+    %{tidbit | data: %{agent | config: merged}}
+  end
+
   # TODO probably dont keep this one but just to get the ball rolling on a new feature...
   # def modify(%__MODULE__{tags: tags, meta: meta} = tidbit, %{next_action: a}) do
   #   if not Enum.member?(tags, "#TODO") do

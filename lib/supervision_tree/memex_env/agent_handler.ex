@@ -2,13 +2,13 @@ defmodule Memelex.AgentHandler do
   @moduledoc """
   Handles agent lifecycle in memelex.
 
-  Now delegates to Quicksilver.Agents.Manager for proper supervision.
-  Agents are stored as TidBits in memelex but run under quicksilver's
-  DynamicSupervisor.
+  Agents are stored as TidBits in the Memex but run as supervised processes
+  under Memelex.Agents.Supervisor.
   """
   use GenServer
   require Logger
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
+  alias Memelex.Agents.Supervisor, as: AgentSupervisor
 
   # don't immediately try to boot all the agents, wait this long first
   @boot_lag :timer.seconds(1)
@@ -26,10 +26,10 @@ defmodule Memelex.AgentHandler do
   end
 
   @doc """
-  List all running agents via quicksilver.
+  List all running agents.
   """
   def list_running_agents do
-    Quicksilver.Agents.Manager.list_agents()
+    AgentSupervisor.list_agents()
   end
 
   def init(initial_state) do
@@ -110,6 +110,10 @@ defmodule Memelex.AgentHandler do
     :ok
   end
 
+  defp do_boot_agent(%Agent{config: %{"mfa" => {agent_mod, :start_link, []}}} = agent) do
+    do_boot_agent(%{agent | config: %{agent.config | "mfa" => {agent_mod, :start_link, [[]]}}})
+  end
+
   defp do_boot_agent(%Agent{config: %{"mfa" => {agent_mod, :start_link, [args]}}} = agent) do
     Logger.debug("#{__MODULE__} attempting to boot #{agent.name}...")
 
@@ -120,8 +124,7 @@ defmodule Memelex.AgentHandler do
         # Merge stored status into args so the agent starts with correct state
         args_with_status = Keyword.merge(args, [status: agent.status])
 
-        # Use quicksilver's Manager for proper supervision
-        case Quicksilver.Agents.Manager.start_agent(agent_mod, args_with_status) do
+        case AgentSupervisor.start_agent(agent_mod, args_with_status) do
           {:ok, pid} ->
             Logger.debug("#{__MODULE__} successfully booted #{agent_mod} (pid: #{inspect(pid)})")
 
@@ -177,8 +180,7 @@ defmodule Memelex.AgentHandler do
         Logger.warning("Unable to stop agent #{agent_mod} because it's not running.")
 
       pid ->
-        # Use quicksilver's Manager to stop
-        Quicksilver.Agents.Manager.stop_agent(pid)
+        AgentSupervisor.stop_agent(pid)
     end
   end
 

@@ -41,8 +41,9 @@ defmodule Memelex.MixProject do
       # {:bumblebee, "~> 0.4.2"},
       # {:bumblebee, github: "elixir-nx/bumblebee", branch: "main"},
       {:struct_access, "~> 1.1.2"},
-      # Agent orchestration
-      {:quicksilver, path: "../../quicksilver"}
+      {:wormhole, "~> 2.0"},
+      # LLM access - optional, for agents that need it
+      {:quicksilver, path: "../../quicksilver", optional: true}
       # {:openai, "~> 0.5.2"}
       # {:porcelain, "~> 2.0"}
     ]

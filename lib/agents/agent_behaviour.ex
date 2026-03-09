@@ -11,64 +11,24 @@ defmodule Memelex.Agents.Behaviour do
   """
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
 
-  @callback perceive(state :: map()) :: {:ok, map()} | {:error, term()}
+  @callback perceive(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
   # @callback deliberate(state :: map()) :: {:ok, list()} | {:error, term()}
-  @callback plan(state :: map()) :: {:ok, list()} | {:error, term()}
-  @callback act(state :: map()) :: {:ok, map()} | {:error, term()}
-  @callback adapt(state :: map()) :: {:ok, map()} | {:error, term()}
+  @callback plan(state :: map()) :: {:ok, list()} | {:error, term()} | {:background, function(), term()}
+  @callback act(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
+  @callback adapt(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
+  @callback calibrate(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
+  @callback describe_phase(phase :: atom()) :: [%{id: atom(), label: String.t()}]
+
+  @callback execute_step(step_id :: atom(), phase :: atom(), context :: map()) ::
+    {:ok, result :: term()} | {:ok, result :: term(), findings :: list()} | {:error, term()} | {:fatal_error, term()} | :expand_substeps | {:expand_substeps, list()}
+
+  @callback curate_context(step_id :: atom(), phase :: atom(), context :: map()) :: map()
+
+  @callback handle_chat(message :: String.t(), state :: map()) ::
+    {:reply, String.t(), map()} | {:background, function(), map()} | {:noreply, map()}
 
   # https://github.com/TypedLambda/eresye
   # https://github.com/gleber/exat
-
-  # defmodule Memelex.Agents.Behaviour do
-  #   @callback init(initial_state :: any()) :: {:ok, state :: any()}
-  #   @callback handle_write_request(state :: any(), prompt :: String.t()) ::
-  #               {:reply, response :: String.t(), new_state :: any()}
-  #   @callback handle_continue_session(state :: any(), session_id :: String.t()) ::
-  #               {:reply, response :: String.t(), new_state :: any()}
-  #   @callback handle_update_character(state :: any(), character_data :: map()) ::
-  #               {:noreply, new_state :: any()}
-  #   @callback handle_update_plot(state :: any(), plot_details :: map()) ::
-  #               {:noreply, new_state :: any()}
-  #   @callback terminate(reason :: any(), state :: any()) :: :ok
-
-  # @callback init(initial_state :: any()) :: {:ok, state :: any()}
-  # @callback handle_write_request(state :: any(), prompt :: String.t()) ::
-  #             {:reply, response :: String.t(), new_state :: any()}
-  # @callback handle_continue_session(state :: any(), session_id :: String.t()) ::
-  #             {:reply, response :: String.t(), new_state :: any()}
-  # @callback handle_update_character(state :: any(), character_data :: map()) ::
-  #             {:noreply, new_state :: any()}
-  # @callback handle_update_plot(state :: any(), plot_details :: map()) ::
-  #             {:noreply, new_state :: any()}
-  # @callback terminate(reason :: any(), state :: any()) :: :ok
-
-
-
-#   3. Activation Flow
-
-# When the agent is activated, the following workflow ensures meaningful actions:
-
-#     Perceive:
-#         Scan project state (files, processes, user commands).
-#         Update beliefs.
-
-#     Deliberate:
-#         Identify tasks/goals.
-#         Prioritize work based on utility or urgency.
-
-#     Plan:
-#         Decompose goals into smaller tasks (HTNs).
-#         Validate feasibility.
-
-#     Execute:
-#         Perform actions safely and atomically.
-#         Report success, failure, or partial progress.
-
-#     Adapt:
-#         Log results for learning.
-#         Update plans or propose alternative strategies.
-
 
   @callback uuid() :: String.t()
   @callback tag() :: String.t()
@@ -92,6 +52,9 @@ defmodule Memelex.Agents.Behaviour do
 
       def init(_args) do
         Logger.debug("#{__MODULE__} booting up...")
+        # Tag this process so all Logger calls carry agent identity.
+        # Allows custom Logger handlers to route/filter agent logs.
+        Logger.metadata(agent_uuid: uuid(), agent_name: tag())
         {:ok, %{}, {:continue, :boot_sequence}}
       end
 
@@ -102,101 +65,41 @@ defmodule Memelex.Agents.Behaviour do
       """
       def tidbit, do: Memelex.My.Wiki.get!(%{uuid: uuid()})
 
-      # @doc """
-      # Send a message to the agent.
-      # """
-      # def chat(message) do
-      #   GenServer.cast(__MODULE__, {:chat_message, message})
-      # end
-
-      # @doc """
-      # Queue up an instruction in the processing queue.
-      # """
-      # def instruct(instruction) do
-      #   GenServer.cast(__MODULE__, {:instruction, instruction})
-      # end
-
-      # def read_log do
-      #   GenServer.call(__MODULE__, :read_log)
-      # end
-
-      # def logfile, do: get_logfile()
-
-      # def get_logfile do
-      #   [%{"logfile_uuid" => logfile_uuid}] = tidbit().meta
-      #   Memelex.My.Wiki.get!(%{uuid: logfile_uuid})
-      # end
+      @doc """
+      Send a chat message to the agent.
+      """
+      def chat(message) when is_binary(message) do
+        GenServer.cast(__MODULE__, {:chat_message, message})
+      end
 
       @doc """
-      Fetch the state of the Agent - the whole state, as a %TidBit{}
+      Get the agent's chat history.
       """
-      # def get_state do
-      #   GenServer.call(Module.concat(Elixir, __MODULE__), :get_state)
-      # end
-
-      # def sit_rep do
-      #   get_state().data.state["sit_rep"]
-      # end
-
-      # def put_agent_state(map) do
-      #   GenServer.cast(__MODULE__, {:put_agent_state, map})
-      # end
-
-      # def merge_agent_state(map) do
-      #   GenServer.cast(__MODULE__, {:merge_agent_state, map})
-      # end
-
-      # @valid_statuses [:active, :inactive, :manual, :special]
-      # def set_status(status) when status in @valid_statuses do
-      #   GenServer.cast(__MODULE__, {:set_status, status})
-      # end
-
-      # def put_agent_config(map) do
-      #   GenServer.cast(__MODULE__, {:put_agent_config, map})
-      # end
-
-      # def put_working_memory(map) do
-      #   GenServer.cast(__MODULE__, {:put_working_memory, map})
-      # end
-
-      # def put_processing_queue(p_queue) do
-      #   GenServer.cast(__MODULE__, {:put_processing_queue, p_queue})
-      # end
-
-      # def merge_working_memory(map) do
-      #   GenServer.cast(__MODULE__, {:merge_working_memory, map})
-      # end
-
-      # @doc """
-      # Return the last message in the chat history.
-      # """
-      # def last_response do
-      #   get_state().data.state["chat_history"] |> List.last()
-      # end
-
-      # def seed_system_prompt(
-      #       %{"sys_prompt" => _sys_prompt, "instruction_prompt" => _instruction_prompt} = prompts
-      #     ) do
-      #   GenServer.cast(__MODULE__, {:seed_system_prompt, prompts})
-      # end
+      def chat_history do
+        case GenServer.call(__MODULE__, :get_state) do
+          %Memelex.TidBit{data: %Agent{chat_history: history}} -> history
+          _ -> []
+        end
+      end
 
       def save do
         GenServer.cast(__MODULE__, :save)
       end
-
-      # make a `reload` functuion which can stop the server (if it's started) and reload the genserver
-      # and we also probably need to reload the underlying agent code aswell
-      # def reboot do
-      #   GenServer.cast(__MODULE__, :reboot)
-      # end
 
       def handle_continue(:boot_sequence, _init_state) do
         Logger.debug("#{__MODULE__} starting boot sequence...")
 
         case run_boot_sequence() do
           {:ok, %Memelex.TidBit{data: %Agent{status: :active}} = agent_t} ->
-            schedule_work_loop(agent_t)
             Logger.debug("#{__MODULE__} boot sequence complete. Agent is active.")
+            agent_t = if resume_speed_on_boot?(agent_t) do
+              restore_speed_from_config(agent_t)
+              agent_t
+            else
+              Process.put(:slow_run, false)
+              reset_speed_to_stopped(agent_t)
+            end
+            maybe_start_work_loop(agent_t)
             {:noreply, agent_t}
 
           {:ok, %Memelex.TidBit{data: %Agent{status: s}} = agent_t}  ->
@@ -210,12 +113,12 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def handle_call(:activate, _from, %Memelex.TidBit{data: %Agent{status: :inactive} = _t} = t_state) do
-        # save the new TidBit state to disc (& broadcast event of said save)
+      # Activate: set status to :active (process is running, run_policy controls phase advancement)
+      def handle_call(:activate, _from, %Memelex.TidBit{data: %Agent{status: :inactive}} = t_state) do
         {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_status: :active})
-
-        schedule_work_loop(new_t_state)
-
+        # Restore speed setting from config
+        restore_speed_from_config(new_t_state)
+        maybe_start_work_loop(new_t_state)
         {:reply, {:ok, new_t_state}, new_t_state}
       end
 
@@ -224,17 +127,99 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, {:ok, t_state}, t_state}
       end
 
-      def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{status: :active} = _a} = t_state) do
-        # save the tidbit as inactive in the *actual* memex (hard disk)
-        # this will then broadcast a tidbit_saved event that flamelex needs
-        # to catch & propagate
-        {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_status: :inactive})
+      # Stop: set all phases to :await_approval (legacy wrapper)
+      def handle_call(:stop, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) do
+        {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_run_policy: Agent.default_run_policy()})
+        {:reply, {:ok, new_t_state}, new_t_state}
+      end
 
+      def handle_call(:stop, _from, %Memelex.TidBit{} = t_state) do
+        {:reply, {:ok, t_state}, t_state}
+      end
+
+      # Run: set all phases to :auto (legacy wrapper)
+      def handle_call(:run, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) do
+        {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_run_policy: Agent.all_auto_policy()})
+        maybe_start_work_loop(new_t_state)
+        {:reply, {:ok, new_t_state}, new_t_state}
+      end
+
+      def handle_call(:run, _from, %Memelex.TidBit{} = t_state) do
+        {:reply, {:ok, t_state}, t_state}
+      end
+
+      # Set run policy: per-phase control
+      def handle_call({:set_run_policy, policy}, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) when is_map(policy) do
+        {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_run_policy: policy})
+        maybe_start_work_loop(new_t_state)
+        {:reply, {:ok, new_t_state}, new_t_state}
+      end
+
+      def handle_call({:set_run_policy, _policy}, _from, %Memelex.TidBit{} = t_state) do
+        {:reply, {:error, :not_active}, t_state}
+      end
+
+      def handle_call({:set_llm_backend, phase, backend}, _from, %Memelex.TidBit{} = t_state)
+          when phase in [:perceive, :plan, :act, :adapt, :calibrate] and is_atom(backend) do
+        current = get_in(t_state.data.config || %{}, ["llm_backends"]) || %{}
+        new_backends = Map.put(current, to_string(phase), to_string(backend))
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: %{"llm_backends" => new_backends}})
+        {:reply, :ok, new_t}
+      end
+
+      # Set speed: :stopped | :walk | :run | :sprint
+      def handle_call({:set_speed, speed}, _from, %Memelex.TidBit{} = t_state)
+          when speed in [:stopped, :walk, :run, :sprint] do
+        config = t_state.data.config || %{}
+        new_config = Map.put(config, "speed", to_string(speed))
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: new_config})
+
+        case speed do
+          :stopped ->
+            Process.put(:slow_run, false)
+          s when s in [:walk, :run, :sprint] ->
+            Process.put(:slow_run, true)
+            if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
+            maybe_schedule_slow_run_advance()
+        end
+
+        {:reply, :ok, new_t}
+      end
+
+      # Cast variants for non-blocking GUI calls (avoids deadlock when agent is blocked in LLM call)
+      def handle_cast({:set_speed, speed}, %Memelex.TidBit{} = t_state)
+          when speed in [:stopped, :walk, :run, :sprint] do
+        config = t_state.data.config || %{}
+        new_config = Map.put(config, "speed", to_string(speed))
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: new_config})
+
+        case speed do
+          :stopped ->
+            Process.put(:slow_run, false)
+          s when s in [:walk, :run, :sprint] ->
+            Process.put(:slow_run, true)
+            if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
+            maybe_schedule_slow_run_advance()
+        end
+
+        {:noreply, new_t}
+      end
+
+      def handle_cast({:set_llm_backend, phase, backend}, %Memelex.TidBit{} = t_state)
+          when phase in [:perceive, :plan, :act, :adapt, :calibrate] and is_atom(backend) do
+        current = get_in(t_state.data.config || %{}, ["llm_backends"]) || %{}
+        new_backends = Map.put(current, to_string(phase), to_string(backend))
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: %{"llm_backends" => new_backends}})
+        {:noreply, new_t}
+      end
+
+      # Deactivate: set status to :inactive
+      def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) do
+        {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_status: :inactive})
         {:reply, {:ok, new_t_state}, new_t_state}
       end
 
       def handle_call(:deactivate, _from, %Memelex.TidBit{data: %Agent{status: :inactive}} = t_state) do
-        # Already inactive, just return current state
         {:reply, {:ok, t_state}, t_state}
       end
 
@@ -242,175 +227,128 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, state, state}
       end
 
+      def handle_call(:get_pipeline_state, _from, state) do
+        step_specs = Process.get(:step_specs)
+        step_queue = Process.get(:step_queue)
+        step_index = Process.get(:step_index)
 
-      # def handle_call(:nudge, _from, %Memelex.TidBit{data: %Agent{loop_phase: :perceive} = ag_state} = state) do
-      #   IO.puts "HANDLING NUDGE CALL"
-      #   case perceive(state) do
-      #     {:ok, percepts} ->
-      #       Logger.info "finished perceiving... #{inspect percepts}"
-      #       agent_state = %{ag_state|percepts: percepts, loop_phase: :plan}
-      #       IO.inspect(agent_state, label: "AG AG AG AG AG")
-      #       {:ok, new_t_state} = save_state(agent_state)
-      #       IO.puts "FINIDSHED SAVOING.... #{inspect new_t_state}"
-      #       {:reply, {:ok, new_t_state}, new_t_state}
+        pipeline = %{
+          step_queue: step_queue,
+          step_index: step_index,
+          step_context: Process.get(:step_context),
+          step_summaries: Process.get(:step_summaries, %{}),
+          step_specs: step_specs,
+          substep_queue: Process.get(:substep_queue),
+          substep_index: Process.get(:substep_index),
+          substep_context: Process.get(:substep_context),
+          step_findings: Process.get(:step_findings, []),
+          step_timings: step_timings(),
+          stream_text: Process.get(:step_stream_text)
+        }
 
-      #     {:error, reason} ->
-      #       Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
-      #       {:reply, {:error, reason}, state}
-      #   end
-      # end
+        # Build a phase_progress-style broadcast so the GUI can use it directly
+        progress = if step_queue do
+          running_index = step_index || 0
+          is_done = running_index >= length(step_queue)
+          %{
+            status: if(is_done, do: :awaiting_review, else: :step_mode),
+            steps: build_step_broadcast(step_specs || [], running_index,
+              summaries: Process.get(:step_summaries, %{})),
+            step_results: Process.get(:step_context, %{}),
+            step_timings: step_timings()
+          }
+        else
+          nil
+        end
 
-      # def handle_cast({:put_agent_state, map}, state) do
-      #   new_state = do_put_agent_state(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+        {:reply, Map.put(pipeline, :phase_progress, progress), state}
+      end
 
-      # def handle_cast({:merge_agent_state, map}, state) do
-      #   new_state = do_merge_agent_state(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+      def handle_call({:describe_phase, phase}, _from, state) do
+        result = try do
+          describe_phase(phase)
+        rescue
+          _ -> []
+        catch
+          _, _ -> []
+        end
+        {:reply, result, state}
+      end
 
-      # def handle_cast({:put_agent_config, map}, state) do
-      #   new_state = do_put_agent_config(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+      # Catch-all: prevent crashes from unmatched calls (critical for long-running agents)
+      def handle_call(msg, _from, state) do
+        Logger.warning("#{__MODULE__} received unmatched call: #{inspect(msg, limit: 3, printable_limit: 200)}")
+        {:reply, {:error, :unmatched_call}, state}
+      end
 
-      # def handle_cast({:put_working_memory, map}, state) do
-      #   new_state = do_put_working_memory(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+      @doc false
+      def handle_cast(
+            {:chat_message, message},
+            %Memelex.TidBit{data: %Agent{} = agent} = state
+          ) when is_binary(message) do
+        # Build the user message entry
+        user_msg = %{
+          "role" => "user",
+          "content" => message,
+          "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
+        }
 
-      # def handle_cast({:put_processing_queue, map}, state) do
-      #   new_state = set_processing_queue(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+        # Add to chat history (newest last for chronological order)
+        updated_history = (agent.chat_history || []) ++ [user_msg]
 
-      # def handle_cast({:merge_working_memory, map}, state) do
-      #   new_state = do_merge_working_memory(state, map)
-      #   save_state(new_state.data)
-      #   {:noreply, new_state}
-      # end
+        # Update the agent state
+        new_agent = %{agent | chat_history: updated_history}
+        new_state = %{state | data: new_agent}
 
-      # def handle_cast(
-      #       {:set_status, new_status},
-      #       %Memelex.TidBit{data: %Agent{status: _s} = agent_state} = state
-      #     )
-      #     when new_status in @valid_statuses do
-      #   new_agent_state = %{agent_state | status: new_status}
-      #   new_state = %{state | data: new_agent_state}
+        # Broadcast the chat message
+        broadcast_chat_message(new_agent, user_msg)
 
-      #   save_state(new_state.data)
+        # Save state to persist chat history
+        save_state(new_agent)
 
-      #   if(new_status == :active) do
-      #     schedule_work_loop(new_state)
-      #   end
+        # Call the overridable handle_chat callback for agent-specific responses
+        case handle_chat(message, new_state) do
+          {:reply, response_text, final_state} ->
+            # Agent wants to respond immediately
+            agent_msg = %{
+              "role" => "assistant",
+              "content" => response_text,
+              "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
+            }
+            final_agent = %{final_state.data | chat_history: final_state.data.chat_history ++ [agent_msg]}
+            final_state = %{final_state | data: final_agent}
+            broadcast_chat_message(final_agent, agent_msg)
+            save_state(final_agent)
+            {:noreply, final_state}
 
-      #   {:noreply, new_state}
-      # end
+          {:background, task_fn, final_state} ->
+            # Spawn async task — doesn't block the GenServer
+            task = spawn_task_nolink(task_fn)
+            tasks = Process.get(:background_tasks, %{})
+            Process.put(:background_tasks, Map.put(tasks, task.ref, {:chat_response, message}))
+            {:noreply, final_state}
 
-      # def handle_cast(
-      #       {:chat_message, message},
-      #       state
-      #     ) do
-      #   {:ok, new_state} = handle_chat_msg(state, message)
-      #   {:noreply, new_state}
-      # end
+          {:noreply, final_state} ->
+            {:noreply, final_state}
 
-      # def handle_cast(
-      #       :nudge,
-      #       %Memelex.TidBit{data: %Agent{status: :manual}} = state
-      #     ) do
-      #   Logger.debug("#{__MODULE__} manual nudge...")
-      #   send(self(), :work)
-      #   {:noreply, state}
-      # end
+          _ ->
+            {:noreply, new_state}
+        end
+      end
 
-      # def handle_cast(
-      #       :nudge,
-      #       :inactive = state
-      #     ) do
-      #   Logger.debug("#{__MODULE__} manual nudge...")
-      #   send(self(), :work)
-      #   {:noreply, state}
-      # end
+      @doc """
+      Called when the agent receives a chat message. Override to provide custom responses.
 
-      #   # do_work(state)
-      #   # case do_work(state) do
-      #   #   {:ok, ^state} ->
-      #   #     IO.puts("NO CHANGE")
-      #   #     {:noreply, state}
+      Return `{:reply, response_text, state}` to send an automatic reply,
+      or `{:noreply, state}` to just acknowledge receipt.
+      """
+      def handle_chat(_message, state) do
+        {:noreply, state}
+      end
 
-      #   #   {:ok, %Memelex.TidBit{} = new_state} ->
-      #   #     IO.puts("YES CHANGE")
-      #   #     # if new_state != state do
-      #   #     #   save_state(new_state.data)
-      #   #     # end
+      defoverridable handle_chat: 2
 
-      #   #     # Logger.debug("#{__MODULE__} work complete.")
-      #   #     {:noreply, new_state}
-
-      #   #   {:error, reason} ->
-      #   #     Logger.error("#{__MODULE__} failed to do work, #{reason}.")
-
-      #   #     {:noreply, state}
-      #   end
-      # end
-
-      # def handle_cast(
-      #       {:instruction, "compile_sit_rep"},
-      #       %Memelex.TidBit{data: %Agent{} = agent} = state
-      #     ) do
-      #   {:ok, sit_rep} = compile_sit_rep(agent)
-
-      #   new_state = do_merge_agent_state(state, %{"sit_rep" => sit_rep})
-      #   save_state(new_state.data)
-
-      #   {:noreply, new_state}
-      # end
-
-      # def handle_cast(
-      #       {:instruction, instruction},
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "processing_queue" => processing_queue
-      #           }
-      #         }
-      #       } = state
-      #     ) do
-      #   new_state =
-      #     state
-      #     |> set_processing_queue(processing_queue ++ [instruction])
-
-      #   {:noreply, new_state}
-      # end
-
-      # def handle_cast(
-      #       {:seed_system_prompt, prompts},
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "chat_history" => []
-      #           }
-      #         }
-      #       } = state
-      #     ) do
-      #   new_state =
-      #     state
-      #     |> add_chat_message(%{"role" => "system", "content" => prompts["sys_prompt"]})
-      #     |> add_chat_message(%{"role" => "system", "content" => prompts["instruction_prompt"]})
-
-      #   save_state(new_state.data)
-
-      #   {:noreply, new_state}
-      # end
-
-      @max_history_entries 50
+      @max_history_entries 500
 
       @doc false
       # opts: [input: term, output: term, notes: String.t | nil]
@@ -420,7 +358,8 @@ defmodule Memelex.Agents.Behaviour do
           "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
           "input" => safe_inspect(opts[:input]),
           "output" => safe_inspect(opts[:output]),
-          "notes" => opts[:notes] || ""
+          "notes" => opts[:notes] || "",
+          "run_id" => Process.get(:cycle_run_id)
         }
         new_history = [entry | (history || [])] |> Enum.take(@max_history_entries)
         %{agent | history: new_history}
@@ -439,60 +378,1554 @@ defmodule Memelex.Agents.Behaviour do
       defp extract_result({:ok, data}), do: {:ok, data, nil}
       defp extract_result({:error, _} = err), do: err
 
-      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :perceive} = ag_state} = state) do
-        case extract_result(perceive(state)) do
+      # Handle phase callback results, including {:background, task_fn, partial_result}
+      defp handle_phase_result({:background, task_fn, partial_result}, phase, ag_state, _state) do
+        task_id = :"bg_#{phase}_#{System.unique_integer([:positive])}"
+        agent_uuid = uuid()
+
+        # Create stream callback the task can use for live output
+        stream_cb = fn event ->
+          Merlinex.Utils.PubSub.broadcast(
+            topic: {:agent_update, agent_uuid},
+            msg: {:background_task_stream, %{task_id: task_id, phase: phase, event: event}}
+          )
+        end
+
+        # Support arity-1 (receives context map) or arity-0 (simple)
+        wrapped_fn = if is_function(task_fn, 1) do
+          fn -> task_fn.(%{stream_callback: stream_cb, task_id: task_id, phase: phase}) end
+        else
+          task_fn
+        end
+
+        task = spawn_task_nolink(wrapped_fn)
+
+        # Store in unified :background_tasks process dict (alongside chat tasks)
+        tasks = Process.get(:background_tasks, %{})
+        task_info = {:phase_task, %{id: task_id, phase: phase, label: "Background #{phase}", spawned_at: DateTime.utc_now()}}
+        Process.put(:background_tasks, Map.put(tasks, task.ref, task_info))
+
+        # Broadcast for GUI
+        broadcast_background_task_event(ag_state, %{type: :spawned, task_id: task_id, phase: phase, label: "Background #{phase}"})
+
+        # Return partial_result as a normal success — loop advances
+        {:ok, partial_result, "Background task #{task_id} spawned for #{phase}"}
+      end
+
+      defp handle_phase_result(other, _phase, _ag_state, _state), do: extract_result(other)
+
+      defp next_phase(:perceive), do: :plan
+      defp next_phase(:plan), do: :act
+      defp next_phase(:act), do: :adapt
+      defp next_phase(:adapt), do: :perceive
+      defp next_phase(:calibrate), do: :perceive
+
+      defp should_auto_continue?(%Agent{run_policy: rp}, completed_phase) do
+        if get_agent_speed() == :stopped do
+          false
+        else
+          Map.get(rp || %{}, next_phase(completed_phase), :await_approval) == :auto
+        end
+      end
+
+      @max_consecutive_failures 5
+      @max_step_retries 2
+
+      defp record_phase_success(phase) do
+        Process.put({:consecutive_failures, phase}, 0)
+      end
+
+      defp record_phase_failure(phase) do
+        count = Process.get({:consecutive_failures, phase}, 0) + 1
+        Process.put({:consecutive_failures, phase}, count)
+
+        if count >= @max_consecutive_failures do
+          Logger.error("#{__MODULE__} #{phase} failed #{count} times consecutively — halting pipeline")
+          # Force speed to :stopped so no more auto-advance
+          case tidbit() do
+            %Memelex.TidBit{data: %Agent{config: config}} = t ->
+              new_config = Map.put(config || %{}, "speed", "stopped")
+              Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+            _ -> :ok
+          end
+          Process.put(:slow_run, false)
+          true
+        else
+          Logger.warning("#{__MODULE__} #{phase} failed (#{count}/#{@max_consecutive_failures} before halt)")
+          false
+        end
+      end
+
+      def get_agent_speed do
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            case config["speed"] do
+              "sprint" -> :sprint
+              "run" -> :run
+              "walk" -> :walk
+              _ -> :stopped
+            end
+          _ -> :stopped
+        end
+      rescue
+        _ -> :stopped
+      end
+
+      defp resume_speed_on_boot?(%Memelex.TidBit{data: %Agent{config: config}}) when is_map(config) do
+        config["resume_speed_on_boot"] == true
+      end
+      defp resume_speed_on_boot?(_), do: false
+
+      defp reset_speed_to_stopped(%Memelex.TidBit{data: %Agent{config: config}} = t) when is_map(config) do
+        new_config = Map.put(config, "speed", "stopped")
+        case Memelex.My.Wiki.modify(t, %{agent_config: new_config}) do
+          {:ok, new_t} -> new_t
+          _ -> t
+        end
+      end
+      defp reset_speed_to_stopped(t), do: t
+
+      defp restore_speed_from_config(%Memelex.TidBit{data: %Agent{config: config}}) when is_map(config) do
+        case config["speed"] do
+          s when s in ["walk", "run", "sprint"] ->
+            Process.put(:slow_run, true)
+            maybe_schedule_slow_run_advance()
+          _ ->
+            Process.put(:slow_run, false)
+        end
+      end
+      defp restore_speed_from_config(_), do: Process.put(:slow_run, false)
+
+      defp maybe_start_work_loop(%Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase, run_policy: rp}}) do
+        if Map.get(rp || %{}, phase, :await_approval) == :auto, do: schedule_work_loop(nil)
+      end
+      defp maybe_start_work_loop(_), do: :ok
+
+      # ── Step-mode nudge: if agent implements execute_step, set up step queue ──
+      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state)
+          when phase in [:perceive, :plan, :act, :adapt, :calibrate] do
+        if step_mode_for_phase?(phase) do
+          # Enter step mode: queue all steps, broadcast first as :awaiting
+          steps = describe_phase(phase)
+          step_ids = Enum.map(steps, & &1.id)
+
+          Logger.info("Entering step mode for #{phase} — #{length(steps)} steps: #{inspect(step_ids)}")
+
+          # Generate run ID for step logging — shared across all phases in a cycle
+          run_id = Process.get(:cycle_run_id) || DateTime.utc_now() |> Calendar.strftime("%Y%m%d_%H%M%S")
+          Process.put(:cycle_run_id, run_id)
+          Process.put(:step_run_id, run_id)
+
+          # Store step queue in process dictionary (lightweight, no TidBit schema change)
+          Process.put(:step_queue, step_ids)
+          Process.put(:step_specs, steps)
+          Process.put(:step_index, 0)
+          Process.put(:step_context, %{})
+          Process.put(:step_findings, [])
+          Process.put(:step_summaries, %{})
+          Process.put(:step_timings, %{})
+          Process.put(:step_phase, phase)
+          Process.put(:step_tidbit_state, state)
+
+          # Broadcast all steps: first is :awaiting, rest are :pending
+          broadcast_step_update(ag_state, %{
+            phase: phase,
+            status: :step_mode,
+            steps: build_step_broadcast(steps, 0),
+            findings: [],
+            step_results: %{}
+          })
+
+          Logger.info("Awaiting approval for step: #{hd(step_ids)}")
+
+          maybe_schedule_slow_run_advance()
+          {:noreply, state}
+        else
+          # Atomic mode (backwards compatible)
+          nudge_atomic(phase, ag_state, state)
+        end
+      end
+
+      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{status: :inactive}} = state) do
+        Logger.debug("#{__MODULE__} received :nudge but agent is inactive")
+        {:noreply, state}
+      end
+
+      # ── Approve Step: run the next step in the queue (or delegate to substep handler) ──
+      def handle_cast({:approve_step, step_id}, %Memelex.TidBit{data: %Agent{status: :active} = ag_state} = state) do
+        # If we're in substep mode, route to substep handler
+        if Process.get(:substep_parent_id) != nil do
+          handle_substep_approval(step_id, ag_state, state)
+        else
+          handle_toplevel_step_approval(step_id, ag_state, state)
+        end
+      end
+
+      defp handle_toplevel_step_approval(step_id, ag_state, state) do
+        # Guard: don't start a new step if one is already running async
+        if Process.get(:step_running_task) != nil do
+          Logger.warning("#{__MODULE__} step task already running, ignoring approve_step for #{step_id}")
+          {:noreply, state}
+        else
+          handle_toplevel_step_approval_inner(step_id, ag_state, state)
+        end
+      end
+
+      defp handle_toplevel_step_approval_inner(step_id, ag_state, state) do
+        step_queue = Process.get(:step_queue)
+        step_index = Process.get(:step_index)
+        step_context = Process.get(:step_context)
+        step_findings = Process.get(:step_findings)
+        phase = Process.get(:step_phase)
+        step_specs = Process.get(:step_specs)
+
+        if step_queue == nil or step_index == nil or step_index >= length(step_queue) do
+          Logger.warning("#{__MODULE__} received :approve_step but not in step mode or already done")
+          {:noreply, state}
+        else
+          current_step_id = Enum.at(step_queue, step_index)
+
+          if current_step_id != step_id do
+            Logger.warning("#{__MODULE__} step mismatch: expected #{current_step_id}, got #{step_id}")
+            {:noreply, state}
+          else
+            # Broadcast step as :running
+            broadcast_step_update(ag_state, %{
+              phase: phase,
+              status: :step_mode,
+              steps: build_step_broadcast(step_specs, step_index, running: true, summaries: Process.get(:step_summaries, %{})),
+              findings: step_findings,
+              step_results: step_context
+            })
+
+            # Run the step
+            Logger.info("Running step #{step_index + 1}/#{length(step_queue)}: #{step_id}")
+
+            # Set up stream callback (built in GenServer, passed to Task)
+            stream_cb = stream_callback_for_step(step_id, phase)
+
+            curated_context = curate_context(step_id, phase, step_context)
+
+            step_start_time = System.monotonic_time(:millisecond)
+
+            # Snapshot process dict keys the Task will need
+            pdict_snapshot = %{
+              step_tidbit_state: Process.get(:step_tidbit_state),
+              step_run_id: Process.get(:step_run_id),
+              visual_capture_pid: Process.get(:visual_capture_pid)
+            }
+
+            meta = %{
+              step_id: step_id, phase: phase, step_index: step_index,
+              step_context: step_context, step_findings: step_findings,
+              step_specs: step_specs, step_queue: step_queue, ag_state: ag_state,
+              step_start_time: step_start_time
+            }
+
+            step_timeout = llm_timeout_for_step(step_id, phase)
+
+            # Spawn the step execution in a Task so the GenServer stays responsive.
+            # Inside the task, Wormhole enforces a hard timeout and crash isolation.
+            task = spawn_task_nolink(fn ->
+              # Seed the Task's process dict from snapshot
+              for {k, v} <- pdict_snapshot, not is_nil(v), do: Process.put(k, v)
+              Process.put(:step_stream_callback, stream_cb)
+
+              pdict_setup = fn ->
+                for {k, v} <- pdict_snapshot, not is_nil(v), do: Process.put(k, v)
+                Process.put(:step_stream_callback, stream_cb)
+              end
+
+              result = case Wormhole.capture(fn ->
+                pdict_setup.()
+                execute_step(step_id, phase, curated_context)
+              end, timeout: step_timeout, crush_report: false, skip_log: true) do
+                {:ok, inner} -> inner
+                {:error, {:timeout, _}} ->
+                  Logger.error("Step #{step_id} timed out after #{div(step_timeout, 1000)}s")
+                  {:error, :step_timeout}
+                {:error, reason} ->
+                  Logger.error("Step #{step_id} crashed in Wormhole: #{inspect(reason)}")
+                  {:error, reason}
+              end
+
+              writeback = %{visual_capture_pid: Process.get(:visual_capture_pid)}
+              {:step_result, result, writeback}
+            end)
+
+            # Track the task
+            tasks = Process.get(:background_tasks, %{})
+            Process.put(:background_tasks, Map.put(tasks, task.ref, {:step_task, meta}))
+            Process.put(:step_running_task, task)
+
+            # Broadcast waiting state so GUI knows agent is blocked on LLM
+            broadcast_step_update(ag_state, %{
+              phase: phase,
+              status: :step_mode,
+              steps: build_step_broadcast(step_specs, step_index, running: true, summaries: Process.get(:step_summaries, %{})),
+              findings: step_findings,
+              step_results: step_context,
+              waiting_for: :llm
+            })
+
+            {:noreply, state}
+          end
+        end
+      end
+
+      # ── Handle step task result (extracted from inline case) ──
+      defp handle_step_task_result(result, meta, state) do
+        %{step_id: step_id, phase: phase, step_index: step_index,
+          step_context: step_context, step_findings: step_findings,
+          step_specs: step_specs, step_queue: step_queue, ag_state: ag_state,
+          step_start_time: step_start_time} = meta
+
+        # Record step duration
+        step_elapsed_ms = System.monotonic_time(:millisecond) - step_start_time
+        Process.put(:step_timings, Map.put(step_timings(), step_id, step_elapsed_ms))
+
+        case result do
+          :expand_substeps ->
+            parent_spec = Enum.find(step_specs, &(&1.id == step_id))
+            substep_specs = Map.get(parent_spec || %{}, :substeps, [])
+
+            if substep_specs == [] do
+              Logger.warning("Step #{step_id} returned :expand_substeps but has no substeps defined")
+              {:noreply, state}
+            else
+              enter_substep_mode(step_id, substep_specs, ag_state, state,
+                step_specs, step_index, step_context, step_findings, phase)
+            end
+
+          {:expand_substeps, dynamic_specs} when is_list(dynamic_specs) ->
+            if dynamic_specs == [] do
+              Logger.warning("Step #{step_id} returned {:expand_substeps, []} — empty substep list")
+              {:noreply, state}
+            else
+              enter_substep_mode(step_id, dynamic_specs, ag_state, state,
+                step_specs, step_index, step_context, step_findings, phase)
+            end
+
+          {:fatal_error, reason} ->
+            Logger.error("FATAL step error #{step_id} in #{phase}: #{inspect(reason)} — aborting phase")
+
+            # Stop visual capture if running
+            case Process.get(:visual_capture_pid) do
+              pid when is_pid(pid) -> send(pid, :stop); Process.delete(:visual_capture_pid)
+              _ -> :ok
+            end
+
+            abort_findings = step_findings ++ [%{type: :error, file: "—",
+              details: "FATAL: Step #{step_id} aborted phase #{phase}: #{String.slice(inspect(reason), 0, 200)}"}]
+
+            broadcast_step_update(ag_state, %{
+              phase: phase,
+              status: :phase_aborted,
+              steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+              findings: abort_findings,
+              step_results: step_context,
+              abort_reason: inspect(reason)
+            })
+
+            clear_step_state()
+            Process.put(:slow_run, false)
+            Process.put(:phase_abort_reason, reason)
+
+            agent_state = ag_state
+              |> append_to_history(phase, input: "fatal_error", output: inspect(reason),
+                   notes: "Phase #{phase} aborted at step #{step_id}")
+              |> Map.put(:loop_phase, :adapt)
+
+            {:ok, new_state} = save_state(agent_state)
+            GenServer.cast(self(), :nudge)
+            {:noreply, new_state}
+
+          {:error, reason} ->
+            retry_key = {:step_retries, step_id}
+            retry_count = Process.get(retry_key, 0)
+
+            if retry_count < @max_step_retries do
+              Process.put(retry_key, retry_count + 1)
+              Logger.warning("Step #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
+
+              retry_findings = step_findings ++ [%{type: :warning, file: "—",
+                details: "Step #{step_id} failed (attempt #{retry_count + 1}), retrying: #{String.slice(inspect(reason), 0, 100)}"}]
+              Process.put(:step_findings, retry_findings)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                "Retry #{retry_count + 1}/#{@max_step_retries + 1}"))
+
+              # Show step as :error so GUI displays Retry/Skip buttons during wait
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+                findings: retry_findings,
+                step_results: step_context
+              })
+
+              Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
+              {:noreply, state}
+            else
+              Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
+              error_findings = step_findings ++ [%{type: :error, file: "—", details: "Step #{step_id} failed after #{retry_count + 1} attempts (skipped): #{String.slice(inspect(reason), 0, 200)}"}]
+              error_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+
+              maybe_persist_step(phase, step_id, step_index, error_result, error_findings)
+              Process.put(:step_findings, error_findings)
+              new_context = Map.put(step_context, step_id, error_result)
+              Process.put(:step_context, new_context)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+
+              # Advance past the failed step instead of halting
+              new_index = step_index + 1
+              Process.put(:step_index, new_index)
+
+              if new_index >= length(step_queue) do
+                Logger.info("All steps complete (#{step_id} was skipped) — #{length(error_findings)} total findings.")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :reviewing_findings,
+                  steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                  findings: error_findings,
+                  step_results: new_context
+                })
+                maybe_schedule_slow_run_advance()
+              else
+                next_step_id = Enum.at(step_queue, new_index)
+                Logger.info("Skipped #{step_id}, advancing to: #{next_step_id}")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :step_mode,
+                  steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                  findings: error_findings,
+                  step_results: new_context
+                })
+                maybe_schedule_slow_run_advance()
+              end
+
+              {:noreply, state}
+            end
+
+          success ->
+            {step_result, new_findings} = case success do
+              {:ok, data, findings} when is_list(findings) ->
+                Logger.info("Step #{step_id} complete — #{length(findings)} finding(s)")
+                {data, findings}
+              {:ok, data} ->
+                Logger.info("Step #{step_id} complete — no findings")
+                {data, []}
+            end
+
+            for f <- new_findings do
+              Logger.info("  #{f.type}: #{f.details}")
+            end
+
+            maybe_persist_step(phase, step_id, step_index, step_result, new_findings)
+
+            new_context = Map.put(step_context, step_id, step_result)
+            all_findings = step_findings ++ new_findings
+            new_index = step_index + 1
+
+            summary = summarize_step_findings(new_findings)
+            if summary, do: Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, summary))
+
+            Process.put(:step_context, new_context)
+            Process.put(:step_findings, all_findings)
+            Process.put(:step_index, new_index)
+
+            if new_index >= length(step_queue) do
+              Logger.info("All #{length(step_queue)} steps complete — #{length(all_findings)} total findings. Awaiting review.")
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :reviewing_findings,
+                steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                findings: all_findings,
+                step_results: new_context
+              })
+
+              maybe_schedule_slow_run_advance()
+              {:noreply, state}
+            else
+              next_step_id = Enum.at(step_queue, new_index)
+              Logger.info("Awaiting approval for step: #{next_step_id}")
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                findings: all_findings,
+                step_results: new_context
+              })
+
+              maybe_schedule_slow_run_advance()
+              {:noreply, state}
+            end
+        end
+      end
+
+      def handle_cast({:approve_step, _step_id}, state) do
+        Logger.debug("#{__MODULE__} received :approve_step but agent not active")
+        {:noreply, state}
+      end
+
+      # ── Substep approval: run the next substep within an expanded parent step ──
+      defp handle_substep_approval(step_id, ag_state, state) do
+        # Guard: don't start a new substep if one is already running async
+        if Process.get(:step_running_task) != nil do
+          Logger.warning("#{__MODULE__} step task already running, ignoring approve_step for substep #{step_id}")
+          {:noreply, state}
+        else
+          handle_substep_approval_inner(step_id, ag_state, state)
+        end
+      end
+
+      defp handle_substep_approval_inner(step_id, ag_state, state) do
+        parent_id = Process.get(:substep_parent_id)
+        substep_queue = Process.get(:substep_queue)
+        substep_index = Process.get(:substep_index)
+        substep_context = Process.get(:substep_context)
+        substep_findings = Process.get(:substep_findings)
+        substep_specs = Process.get(:substep_specs)
+
+        # Top-level state
+        step_queue = Process.get(:step_queue)
+        step_index = Process.get(:step_index)
+        step_context = Process.get(:step_context)
+        step_findings = Process.get(:step_findings)
+        phase = Process.get(:step_phase)
+        step_specs = Process.get(:step_specs)
+
+        current_substep_id = Enum.at(substep_queue, substep_index)
+
+        if current_substep_id != step_id do
+          Logger.warning("#{__MODULE__} substep mismatch: expected #{current_substep_id}, got #{step_id}")
+          {:noreply, state}
+        else
+          # Broadcast substep as :running
+          broadcast_step_update(ag_state, %{
+            phase: phase,
+            status: :step_mode,
+            steps: build_step_broadcast(step_specs, step_index,
+              parent_id: parent_id, substep_specs: substep_specs,
+              substep_index: substep_index, running: true, summaries: Process.get(:step_summaries, %{})),
+            findings: step_findings,
+            step_results: step_context
+          })
+
+          Logger.info("Running substep #{substep_index + 1}/#{length(substep_queue)}: #{step_id} (parent: #{parent_id})")
+
+          # Set up stream callback (built in GenServer, passed to Task)
+          stream_cb = stream_callback_for_step(step_id, phase)
+
+          # Substeps receive merged context: top-level step_context + substep_context
+          merged_context = Map.merge(step_context, substep_context)
+          curated_context = curate_context(step_id, phase, merged_context)
+
+          substep_start_time = System.monotonic_time(:millisecond)
+
+          # Snapshot process dict keys the Task will need
+          pdict_snapshot = %{
+            step_tidbit_state: Process.get(:step_tidbit_state),
+            step_run_id: Process.get(:step_run_id),
+            visual_capture_pid: Process.get(:visual_capture_pid)
+          }
+
+          meta = %{
+            step_id: step_id, phase: phase, parent_id: parent_id,
+            substep_index: substep_index, substep_context: substep_context,
+            substep_findings: substep_findings, substep_specs: substep_specs,
+            substep_queue: substep_queue,
+            step_queue: step_queue, step_index: step_index,
+            step_context: step_context, step_findings: step_findings,
+            step_specs: step_specs, ag_state: ag_state,
+            step_start_time: substep_start_time
+          }
+
+          # Spawn the substep execution in a Task so the GenServer stays responsive
+          task = spawn_task_nolink(fn ->
+            # Seed the Task's process dict from snapshot
+            for {k, v} <- pdict_snapshot, not is_nil(v), do: Process.put(k, v)
+            Process.put(:step_stream_callback, stream_cb)
+
+            result = try do
+              execute_step(step_id, phase, curated_context)
+            catch
+              kind, reason ->
+                Logger.error("Substep #{step_id} crashed: #{inspect(kind)} #{inspect(reason)}")
+                {:error, {kind, reason}}
+            end
+
+            writeback = %{visual_capture_pid: Process.get(:visual_capture_pid)}
+            {:step_result, result, writeback}
+          end)
+
+          # Track the task
+          tasks = Process.get(:background_tasks, %{})
+          Process.put(:background_tasks, Map.put(tasks, task.ref, {:substep_task, meta}))
+          Process.put(:step_running_task, task)
+
+          {:noreply, state}
+        end
+      end
+
+      # ── Handle substep task result (extracted from inline case) ──
+      defp handle_substep_task_result(result, meta, state) do
+        %{step_id: step_id, phase: phase, parent_id: parent_id,
+          substep_index: substep_index, substep_context: substep_context,
+          substep_specs: substep_specs, substep_queue: substep_queue,
+          step_queue: step_queue, step_index: step_index,
+          step_context: step_context, step_findings: step_findings,
+          step_specs: step_specs, ag_state: ag_state,
+          step_start_time: step_start_time} = meta
+
+        # Record substep duration
+        substep_elapsed_ms = System.monotonic_time(:millisecond) - step_start_time
+        Process.put(:step_timings, Map.put(step_timings(), step_id, substep_elapsed_ms))
+
+        case result do
+          {:fatal_error, reason} ->
+            Logger.error("FATAL substep error #{step_id} (parent: #{parent_id}) in #{phase}: #{inspect(reason)} — aborting phase")
+
+            # Stop visual capture if running
+            case Process.get(:visual_capture_pid) do
+              pid when is_pid(pid) -> send(pid, :stop); Process.delete(:visual_capture_pid)
+              _ -> :ok
+            end
+
+            abort_findings = step_findings ++ [%{type: :error, file: "—",
+              details: "FATAL: Substep #{step_id} aborted phase #{phase}: #{String.slice(inspect(reason), 0, 200)}"}]
+
+            broadcast_step_update(ag_state, %{
+              phase: phase,
+              status: :phase_aborted,
+              steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+              findings: abort_findings,
+              step_results: step_context,
+              abort_reason: inspect(reason)
+            })
+
+            clear_step_state()
+            Process.put(:slow_run, false)
+            Process.put(:phase_abort_reason, reason)
+
+            agent_state = ag_state
+              |> append_to_history(phase, input: "fatal_error", output: inspect(reason),
+                   notes: "Phase #{phase} aborted at substep #{step_id} (parent: #{parent_id})")
+              |> Map.put(:loop_phase, :adapt)
+
+            {:ok, new_state} = save_state(agent_state)
+            GenServer.cast(self(), :nudge)
+            {:noreply, new_state}
+
+          {:error, reason} ->
+            retry_key = {:step_retries, step_id}
+            retry_count = Process.get(retry_key, 0)
+
+            if retry_count < @max_step_retries do
+              Process.put(retry_key, retry_count + 1)
+              Logger.warning("Substep #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
+
+              retry_findings = step_findings ++ [%{type: :warning, file: "—",
+                details: "Substep #{step_id} failed (attempt #{retry_count + 1}), retrying: #{String.slice(inspect(reason), 0, 100)}"}]
+              Process.put(:step_findings, retry_findings)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                "Retry #{retry_count + 1}/#{@max_step_retries + 1}"))
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index,
+                  parent_id: parent_id, substep_specs: substep_specs,
+                  substep_index: substep_index, running: true, summaries: Process.get(:step_summaries, %{})),
+                findings: retry_findings,
+                step_results: Map.put(step_context, parent_id, substep_context)
+              })
+
+              Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
+              {:noreply, state}
+            else
+              Logger.error("Substep #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
+              error_findings = step_findings ++ [%{type: :error, file: "—", details: "Substep #{step_id} failed after #{retry_count + 1} attempts (skipped): #{String.slice(inspect(reason), 0, 200)}"}]
+              error_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+
+              maybe_persist_step(phase, step_id, substep_index, error_result, error_findings)
+              Process.put(:step_findings, error_findings)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+
+              new_substep_ctx = Map.put(substep_context, step_id, error_result)
+              Process.put(:substep_context, new_substep_ctx)
+
+              # Advance past the failed substep instead of halting
+              new_substep_index = substep_index + 1
+              Process.put(:substep_index, new_substep_index)
+              new_top_context = Map.put(step_context, parent_id, new_substep_ctx)
+              Process.put(:step_context, new_top_context)
+
+              if new_substep_index >= length(substep_queue) do
+                Logger.info("All substeps of #{parent_id} complete (#{step_id} was skipped)")
+
+                # Preserve substep specs for post-completion browsing
+                completed_subs = Process.get(:completed_substeps_info, %{})
+                Process.put(:completed_substeps_info, Map.put(completed_subs, parent_id, substep_specs))
+
+                Process.delete(:substep_parent_id)
+                Process.delete(:substep_queue)
+                Process.delete(:substep_specs)
+                Process.delete(:substep_index)
+                Process.delete(:substep_context)
+                Process.delete(:substep_findings)
+
+                new_top_index = step_index + 1
+                Process.put(:step_index, new_top_index)
+
+                if new_top_index >= length(step_queue) do
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :reviewing_findings,
+                    steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
+                    findings: error_findings,
+                    step_results: new_top_context
+                  })
+                  maybe_schedule_slow_run_advance()
+                else
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :step_mode,
+                    steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
+                    findings: error_findings,
+                    step_results: new_top_context
+                  })
+                  maybe_schedule_slow_run_advance()
+                end
+              else
+                next_substep_id = Enum.at(substep_queue, new_substep_index)
+                Logger.info("Skipped substep #{step_id}, advancing to: #{next_substep_id}")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :step_mode,
+                  steps: build_step_broadcast(step_specs, step_index,
+                    parent_id: parent_id, substep_specs: substep_specs,
+                    substep_index: new_substep_index, summaries: Process.get(:step_summaries, %{})),
+                  findings: error_findings,
+                  step_results: new_top_context
+                })
+                maybe_schedule_slow_run_advance()
+              end
+
+              {:noreply, state}
+            end
+
+          success ->
+            {substep_result, new_findings} = case success do
+              {:ok, data, findings} when is_list(findings) ->
+                Logger.info("Substep #{step_id} complete — #{length(findings)} finding(s)")
+                {data, findings}
+              {:ok, data} ->
+                Logger.info("Substep #{step_id} complete — no findings")
+                {data, []}
+            end
+
+            for f <- new_findings do
+              Logger.info("  #{f.type}: #{f.details}")
+            end
+
+            maybe_persist_step(phase, step_id, substep_index, substep_result, new_findings)
+
+            summary = summarize_step_findings(new_findings)
+            if summary, do: Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, summary))
+
+            new_substep_ctx = Map.put(substep_context, step_id, substep_result)
+            all_findings = step_findings ++ new_findings
+            new_substep_index = substep_index + 1
+
+            Process.put(:substep_context, new_substep_ctx)
+            Process.put(:substep_findings, new_findings)
+            Process.put(:step_findings, all_findings)
+            Process.put(:substep_index, new_substep_index)
+
+            new_top_context = Map.put(step_context, parent_id, new_substep_ctx)
+            Process.put(:step_context, new_top_context)
+
+            if new_substep_index >= length(substep_queue) do
+              Logger.info("All #{length(substep_queue)} substeps of #{parent_id} complete")
+
+              # Preserve substep specs for post-completion browsing
+              completed_subs = Process.get(:completed_substeps_info, %{})
+              Process.put(:completed_substeps_info, Map.put(completed_subs, parent_id, substep_specs))
+
+              Process.delete(:substep_parent_id)
+              Process.delete(:substep_queue)
+              Process.delete(:substep_specs)
+              Process.delete(:substep_index)
+              Process.delete(:substep_context)
+              Process.delete(:substep_findings)
+
+              new_top_index = step_index + 1
+              Process.put(:step_index, new_top_index)
+
+              if new_top_index >= length(step_queue) do
+                Logger.info("All #{length(step_queue)} steps complete — #{length(all_findings)} total findings. Awaiting review.")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :reviewing_findings,
+                  steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
+                  findings: all_findings,
+                  step_results: new_top_context
+                })
+                maybe_schedule_slow_run_advance()
+              else
+                next_step_id = Enum.at(step_queue, new_top_index)
+                Logger.info("Parent #{parent_id} complete. Awaiting approval for step: #{next_step_id}")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :step_mode,
+                  steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
+                  findings: all_findings,
+                  step_results: new_top_context
+                })
+                maybe_schedule_slow_run_advance()
+              end
+
+              {:noreply, state}
+            else
+              next_substep_id = Enum.at(substep_queue, new_substep_index)
+              Logger.info("Awaiting approval for substep: #{next_substep_id}")
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index,
+                  parent_id: parent_id, substep_specs: substep_specs,
+                  substep_index: new_substep_index, summaries: Process.get(:step_summaries, %{})),
+                findings: all_findings,
+                step_results: new_top_context
+              })
+
+              maybe_schedule_slow_run_advance()
+              {:noreply, state}
+            end
+        end
+      end
+
+      # Toggle slow-run mode: auto-advance steps with a delay
+      def handle_cast(:toggle_slow_run, %Memelex.TidBit{data: %Agent{status: :active}} = state) do
+        current = Process.get(:slow_run, false)
+        new_val = !current
+        Process.put(:slow_run, new_val)
+        Logger.info("Slow-run mode #{if new_val, do: "enabled (5s delay)", else: "disabled"}")
+
+        # If we just enabled it and there's a step awaiting, kick it off
+        if new_val, do: maybe_schedule_slow_run_advance()
+        {:noreply, state}
+      end
+
+      def handle_cast(:toggle_slow_run, state) do
+        Logger.debug("#{__MODULE__} received :toggle_slow_run but agent not active")
+        {:noreply, state}
+      end
+
+      def handle_info(:slow_run_advance, %Memelex.TidBit{data: %Agent{status: :active}} = state) do
+        if Process.get(:slow_run, false) do
+          # If a step task is currently running async, wait for it to finish
+          if Process.get(:step_running_task) != nil do
+            Process.send_after(self(), :slow_run_advance, 2_000)
+            {:noreply, state}
+          else
+          step_queue = Process.get(:step_queue)
+          step_index = Process.get(:step_index)
+          substep_queue = Process.get(:substep_queue)
+          substep_index = Process.get(:substep_index)
+
+          cond do
+            # In substep mode — advance substep
+            substep_queue != nil and substep_index != nil and substep_index < length(substep_queue) ->
+              next_id = Enum.at(substep_queue, substep_index)
+              Logger.info("Slow-run: auto-approving substep #{next_id}")
+              handle_cast({:approve_step, next_id}, state)
+
+            # In step mode — advance step
+            step_queue != nil and step_index != nil and step_index < length(step_queue) ->
+              next_id = Enum.at(step_queue, step_index)
+              Logger.info("Slow-run: auto-approving step #{next_id}")
+              handle_cast({:approve_step, next_id}, state)
+
+            # All steps done, reviewing findings — auto-finish
+            step_queue != nil and step_index != nil and step_index >= length(step_queue) ->
+              Logger.info("Slow-run: auto-finishing phase")
+              handle_cast(:finish_phase, state)
+
+            # Not in step mode yet — nudge to enter step mode, then schedule next advance
+            step_queue == nil ->
+              Logger.info("Slow-run: not in step mode, sending nudge")
+              GenServer.cast(self(), :nudge)
+              {:noreply, state}
+
+            true ->
+              {:noreply, state}
+          end
+          end # end of step_running_task guard else
+        else
+          {:noreply, state}
+        end
+      end
+
+      def handle_info(:slow_run_advance, state), do: {:noreply, state}
+
+      # Auto-retry: triggered by Process.send_after when a step fails with retries remaining
+      def handle_info({:auto_retry_step, step_id}, %Memelex.TidBit{data: %Agent{status: :active}} = state) do
+        Logger.info("Auto-retrying step: #{step_id}")
+        handle_cast({:retry_step, step_id}, state)
+      end
+
+      def handle_info({:auto_retry_step, _step_id}, state), do: {:noreply, state}
+
+      defp maybe_schedule_slow_run_advance do
+        if Process.get(:slow_run, false) do
+          delay = case get_agent_speed() do
+            :sprint -> 0
+            :run -> 500
+            :walk -> 5_000
+            _ -> 5_000
+          end
+          Process.send_after(self(), :slow_run_advance, delay)
+        end
+      end
+
+      # Retry step: re-run the failed step (same index, same context)
+      def handle_cast({:retry_step, step_id}, %Memelex.TidBit{data: %Agent{status: :active}} = state) do
+        if Process.get(:substep_parent_id) do
+          # Substep retry: check against current substep
+          current = Enum.at(Process.get(:substep_queue) || [], Process.get(:substep_index) || 0)
+          if current == step_id do
+            Logger.info("Retrying substep: #{step_id}")
+            handle_cast({:approve_step, step_id}, state)
+          else
+            Logger.warning("#{__MODULE__} substep retry mismatch: expected #{current}, got #{step_id}")
+            {:noreply, state}
+          end
+        else
+          current_step_id = Enum.at(Process.get(:step_queue) || [], Process.get(:step_index) || 0)
+          if current_step_id == step_id do
+            Logger.info("Retrying step: #{step_id}")
+            handle_cast({:approve_step, step_id}, state)
+          else
+            Logger.warning("#{__MODULE__} retry mismatch: expected #{current_step_id}, got #{step_id}")
+            {:noreply, state}
+          end
+        end
+      end
+
+      # Skip step: advance without executing (or kill running task and advance)
+      def handle_cast({:skip_step, step_id}, %Memelex.TidBit{data: %Agent{status: :active} = ag_state} = state) do
+        step_queue = Process.get(:step_queue)
+        step_index = Process.get(:step_index)
+        step_specs = Process.get(:step_specs)
+        phase = Process.get(:step_phase)
+
+        current_id = if step_queue, do: Enum.at(step_queue, step_index)
+
+        if current_id == step_id do
+          # If the step is currently running async, kill the task first
+          kill_running_step_task()
+          Logger.info("Skipping step: #{step_id}")
+          step_context = Process.get(:step_context, %{})
+          step_findings = Process.get(:step_findings, [])
+          summaries = Process.get(:step_summaries, %{})
+          new_summaries = Map.put(summaries, step_id, "(skipped)")
+          new_index = step_index + 1
+
+          Process.put(:step_index, new_index)
+          Process.put(:step_summaries, new_summaries)
+          Process.put(:step_context, Map.put(step_context, step_id, :skipped))
+
+          if new_index >= length(step_queue) do
+            broadcast_step_update(ag_state, %{
+              phase: phase, status: :awaiting_review,
+              steps: build_step_broadcast(step_specs, new_index, summaries: new_summaries),
+              findings: step_findings,
+              step_results: Process.get(:step_context, %{})
+            })
+          else
+            broadcast_step_update(ag_state, %{
+              phase: phase, status: :step_mode,
+              steps: build_step_broadcast(step_specs, new_index, summaries: new_summaries),
+              findings: step_findings,
+              step_results: Process.get(:step_context, %{})
+            })
+            maybe_schedule_slow_run_advance()
+          end
+          {:noreply, state}
+        else
+          Logger.warning("#{__MODULE__} skip mismatch: expected #{current_id}, got #{step_id}")
+          {:noreply, state}
+        end
+      end
+
+      def handle_cast({:skip_step, _step_id}, state), do: {:noreply, state}
+
+      # Finish phase: called after user reviews findings
+      def handle_cast(:finish_phase, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
+        step_context = Process.get(:step_context)
+        step_findings = Process.get(:step_findings)
+
+        if step_context == nil do
+          Logger.warning("#{__MODULE__} received :finish_phase but not in step mode")
+          {:noreply, state}
+        else
+          Logger.info("Findings reviewed — finalizing #{phase} phase")
+          maybe_persist_phase_summary(phase, step_context, step_findings || [])
+          finalize_phase_from_steps(phase, ag_state, state, step_context, step_findings || [])
+        end
+      end
+
+      def handle_cast(:finish_phase, state) do
+        Logger.debug("#{__MODULE__} received :finish_phase but agent not active")
+        {:noreply, state}
+      end
+
+      # Start over: reset agent to perceive, clean up any in-progress step state
+      def handle_cast(:start_over, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
+        Logger.info("Start over requested — current phase: #{phase}")
+
+        # Kill any running async step task
+        kill_running_step_task()
+
+        # Record cancellation in history if we were mid-phase
+        ag_state = if phase != :perceive or Process.get(:step_queue) != nil do
+          step_context = Process.get(:step_context)
+          partial = if step_context && map_size(step_context) > 0 do
+            Map.keys(step_context) |> Enum.map(&to_string/1) |> Enum.join(", ")
+          else
+            "none"
+          end
+
+          append_to_history(ag_state, phase,
+            input: "start_over",
+            output: "cancelled",
+            notes: "Cancelled at #{phase} (completed steps: #{partial})")
+        else
+          ag_state
+        end
+
+        clear_step_state()
+        Process.delete(:cycle_run_id)
+        Process.delete(:slow_run)
+        Process.delete(:completed_background_tasks)
+
+        # Clean slate: clear all phase outputs so stale data doesn't affect the new cycle
+        agent_state = %{ag_state |
+          loop_phase: :perceive,
+          percepts: [],
+          plans: [],
+          results: [],
+          evaluation: []
+        }
+        {:ok, new_t_state} = save_state(agent_state)
+
+        Logger.info("Reset to perceive — ready to go")
+        {:noreply, new_t_state}
+      end
+
+      def handle_cast(:start_over, %Memelex.TidBit{data: %Agent{status: :inactive}} = state) do
+        Logger.debug("#{__MODULE__} received :start_over but agent is inactive")
+        {:noreply, state}
+      end
+
+      def handle_cast({:force_phase, phase}, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: current} = ag_state} = state)
+          when phase in [:perceive, :plan, :act, :adapt, :calibrate] do
+        Logger.info("Force phase requested: #{phase} (was: #{current})")
+        kill_running_step_task()
+        clear_step_state()
+        agent_state = %{ag_state | loop_phase: phase}
+        {:ok, new_state} = save_state(agent_state)
+        GenServer.cast(self(), :nudge)
+        {:noreply, new_state}
+      end
+
+      def handle_cast({:force_phase, _phase}, state) do
+        Logger.debug("#{__MODULE__} received :force_phase but agent is not active")
+        {:noreply, state}
+      end
+
+      def handle_cast(:skip_phase, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
+        next = next_phase(phase)
+        Logger.info("Skipping phase #{phase} → #{next}")
+        kill_running_step_task()
+        clear_step_state()
+        agent_state = %{ag_state | loop_phase: next}
+        {:ok, new_state} = save_state(agent_state)
+        GenServer.cast(self(), :nudge)
+        {:noreply, new_state}
+      end
+
+      def handle_cast(:skip_phase, state) do
+        Logger.debug("#{__MODULE__} received :skip_phase but agent is not active")
+        {:noreply, state}
+      end
+
+      # Atomic nudge for non-step-mode agents (original behaviour)
+      defp nudge_atomic(:perceive, ag_state, state) do
+        case handle_phase_result(perceive(state), :perceive, ag_state, state) do
           {:ok, percepts, notes} ->
+            record_phase_success(:perceive)
+            {percepts, ag_state} = inject_chat_percepts(percepts, ag_state)
+            percepts = inject_background_task_percepts(percepts)
             Logger.info "finished perceiving... #{inspect percepts}"
             agent_state = %{ag_state|percepts: percepts, loop_phase: :plan}
               |> append_to_history(:perceive, input: ag_state.evaluation, output: percepts, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(:perceive, ag_state.evaluation, percepts)
+            if should_auto_continue?(ag_state, :perceive), do: schedule_work_loop(nil)
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+            unless record_phase_failure(:perceive) do
+              if should_auto_continue?(ag_state, :perceive), do: schedule_work_loop(nil)
+            end
             {:noreply, state}
         end
       end
 
-      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :plan} = ag_state} = state) do
-        case extract_result(plan(state)) do
+      defp nudge_atomic(:plan, ag_state, state) do
+        case handle_phase_result(plan(state), :plan, ag_state, state) do
           {:ok, plans, notes} ->
+            record_phase_success(:plan)
             agent_state = %{ag_state|plans: plans, loop_phase: :act}
               |> append_to_history(:plan, input: ag_state.percepts, output: plans, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(:plan, ag_state.percepts, plans)
+            if should_auto_continue?(ag_state, :plan), do: schedule_work_loop(nil)
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+            unless record_phase_failure(:plan) do
+              if should_auto_continue?(ag_state, :plan), do: schedule_work_loop(nil)
+            end
             {:noreply, state}
         end
       end
 
-      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :act} = ag_state} = state) do
-        case extract_result(act(state)) do
+      defp nudge_atomic(:act, ag_state, state) do
+        case handle_phase_result(act(state), :act, ag_state, state) do
           {:ok, results, notes} ->
+            record_phase_success(:act)
             agent_state = %{ag_state|results: results, loop_phase: :adapt}
               |> append_to_history(:act, input: ag_state.plans, output: results, notes: notes)
             {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(:act, ag_state.plans, results)
+            if should_auto_continue?(ag_state, :act), do: schedule_work_loop(nil)
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+            unless record_phase_failure(:act) do
+              if should_auto_continue?(ag_state, :act), do: schedule_work_loop(nil)
+            end
             {:noreply, state}
         end
       end
 
-      def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{loop_phase: :adapt} = ag_state} = state) do
-        case extract_result(adapt(state)) do
+      defp nudge_atomic(:adapt, ag_state, state) do
+        case handle_phase_result(adapt(state), :adapt, ag_state, state) do
           {:ok, evaluation, notes} ->
-            agent_state = %{ag_state|evaluation: evaluation, loop_phase: :perceive}
+            record_phase_success(:adapt)
+            new_config = increment_cycle_count(ag_state.config)
+            ag_state = %{ag_state | config: new_config}
+            next = if should_calibrate?(ag_state), do: :calibrate, else: :perceive
+            agent_state = %{ag_state|evaluation: evaluation, loop_phase: next}
               |> append_to_history(:adapt, input: ag_state.results, output: evaluation, notes: notes)
+            Process.delete(:cycle_run_id)
             {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(:adapt, ag_state.results, evaluation)
+            if next == :calibrate do
+              if Map.get(ag_state.run_policy || %{}, :calibrate, :auto) == :auto, do: schedule_work_loop(nil)
+            else
+              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil)
+            end
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+            unless record_phase_failure(:adapt) do
+              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil)
+            end
             {:noreply, state}
+        end
+      end
+
+      defp nudge_atomic(:calibrate, ag_state, state) do
+        case handle_phase_result(calibrate(state), :calibrate, ag_state, state) do
+          {:ok, evaluation, notes} ->
+            record_phase_success(:calibrate)
+            agent_state = %{ag_state|evaluation: evaluation, loop_phase: :perceive}
+              |> append_to_history(:calibrate, input: ag_state.evaluation, output: evaluation, notes: notes)
+            Process.delete(:cycle_run_id)
+            {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(:calibrate, ag_state.evaluation, evaluation)
+            if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil)
+            {:noreply, new_t_state}
+
+          {:error, reason} ->
+            Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+            unless record_phase_failure(:calibrate) do
+              if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil)
+            end
+            {:noreply, state}
+        end
+      end
+
+      # Finalize a phase after all steps complete — calls the phase callback with step context
+      defp finalize_phase_from_steps(phase, ag_state, tidbit_state, step_context, _step_findings) do
+        # Store step_context in process dictionary so phase callback can access it
+        Process.put(:finalize_step_context, step_context)
+
+        # Call the standard phase callback (perceive/plan/act/adapt/calibrate) which serves as finalizer
+        result = case phase do
+          :perceive -> perceive(tidbit_state)
+          :plan -> plan(tidbit_state)
+          :act -> act(tidbit_state)
+          :adapt -> adapt(tidbit_state)
+          :calibrate -> calibrate(tidbit_state)
+        end
+
+        Process.delete(:finalize_step_context)
+        clear_step_state()
+
+        case handle_phase_result(result, phase, ag_state, tidbit_state) do
+          {:ok, output, notes} ->
+            record_phase_success(phase)
+            Logger.info("Phase #{phase} finalized — transitioning to next phase")
+
+            {output, ag_state} = if phase == :perceive do
+              {percepts, ag} = inject_chat_percepts(output, ag_state)
+              {inject_background_task_percepts(percepts), ag}
+            else
+              {output, ag_state}
+            end
+
+            {agent_state, next} = case phase do
+              :perceive -> {%{ag_state | percepts: output, loop_phase: :plan}, :plan}
+              :plan -> {%{ag_state | plans: output, loop_phase: :act}, :act}
+              :act -> {%{ag_state | results: output, loop_phase: :adapt}, :adapt}
+              :adapt ->
+                # Increment cycle_count in config
+                new_config = increment_cycle_count(ag_state.config)
+                ag_state = %{ag_state | config: new_config}
+                # If adapt produced updated plans (e.g. completed tasks removed), carry them forward
+                updated_plans = case output do
+                  [%{updated_plans: plans}] when is_list(plans) -> plans
+                  [%{"updated_plans" => plans}] when is_list(plans) -> plans
+                  _ -> ag_state.plans
+                end
+                if should_calibrate?(ag_state) do
+                  {%{ag_state | evaluation: output, plans: updated_plans, loop_phase: :calibrate}, :calibrate}
+                else
+                  {%{ag_state | evaluation: output, plans: updated_plans, loop_phase: :perceive}, :perceive}
+                end
+              :calibrate ->
+                {%{ag_state | evaluation: output, loop_phase: :perceive}, :perceive}
+            end
+
+            input = case phase do
+              :perceive -> ag_state.evaluation
+              :plan -> ag_state.percepts
+              :act -> ag_state.plans
+              :adapt -> ag_state.results
+              :calibrate -> ag_state.evaluation
+            end
+
+            agent_state = append_to_history(agent_state, phase, input: input, output: output, notes: notes)
+            # Clear cycle_run_id AFTER recording it in history so adapt/calibrate entries get the run_id
+            if phase in [:adapt, :calibrate], do: Process.delete(:cycle_run_id)
+            {:ok, new_t_state} = save_state(agent_state)
+            generate_phase_summary(phase, input, output)
+            # When adapt routes to calibrate, check calibrate's run_policy directly
+            should_continue = if phase == :adapt and next == :calibrate do
+              Map.get(ag_state.run_policy || %{}, :calibrate, :auto) == :auto
+            else
+              should_auto_continue?(ag_state, phase)
+            end
+            cond do
+              should_continue -> schedule_work_loop(nil)
+              Process.get(:slow_run, false) -> maybe_schedule_slow_run_advance()
+              true -> :ok
+            end
+            {:noreply, new_t_state}
+
+          {:error, reason} ->
+            Logger.error("#{__MODULE__} finalize #{phase} from steps failed: #{inspect(reason)}")
+            unless record_phase_failure(phase) do
+              cond do
+                should_auto_continue?(ag_state, phase) -> schedule_work_loop(nil)
+                Process.get(:slow_run, false) -> maybe_schedule_slow_run_advance()
+                true -> :ok
+              end
+            end
+            {:noreply, tidbit_state}
+        end
+      rescue
+        e ->
+          Logger.error("#{__MODULE__} finalize #{phase} error: #{inspect(e)}")
+          {:noreply, tidbit_state}
+      end
+
+      # Clean up all step/substep process dictionary keys.
+      # Called from start_over and finalize_phase_from_steps.
+      defp clear_step_state do
+        Process.delete(:step_queue)
+        Process.delete(:step_specs)
+        Process.delete(:step_index)
+        Process.delete(:step_context)
+        Process.delete(:step_findings)
+        Process.delete(:step_phase)
+        Process.delete(:step_tidbit_state)
+        Process.delete(:finalize_step_context)
+        Process.delete(:step_run_id)
+        Process.delete(:step_summaries)
+        Process.delete(:step_stream_callback)
+        Process.delete(:step_running_task)
+        Process.delete(:substep_parent_id)
+        Process.delete(:substep_queue)
+        Process.delete(:substep_specs)
+        Process.delete(:substep_index)
+        Process.delete(:substep_context)
+        Process.delete(:substep_findings)
+        Process.delete(:completed_substeps_info)
+        # NOTE: :cycle_run_id is NOT cleared here — it persists across all phases
+        # in a cycle. It's cleared explicitly when the cycle ends (adapt→perceive)
+        # or on start_over.
+      end
+
+      defp next_phase(:perceive), do: :plan
+      defp next_phase(:plan), do: :act
+      defp next_phase(:act), do: :adapt
+      defp next_phase(:adapt), do: :calibrate
+      defp next_phase(:calibrate), do: :perceive
+
+      # Build the steps list for a step broadcast, handling both normal and substep cases.
+      # opts keys: :parent_id, :substep_specs, :substep_index, :running, :error, :summaries
+      defp build_step_broadcast(step_specs, current_index, opts \\ []) do
+        parent_id = Keyword.get(opts, :parent_id)
+        substep_specs = Keyword.get(opts, :substep_specs, [])
+        substep_index = Keyword.get(opts, :substep_index, 0)
+        is_running = Keyword.get(opts, :running, false)
+        is_error = Keyword.get(opts, :error, false)
+        summaries = Keyword.get(opts, :summaries, %{})
+        completed_substeps_info = Process.get(:completed_substeps_info, %{})
+
+        step_specs |> Enum.with_index() |> Enum.map(fn {s, i} ->
+          status = cond do
+            i < current_index and Map.get(summaries, s.id) == "(skipped)" -> :skipped
+            i < current_index -> :complete
+            i == current_index and parent_id != nil and s.id == parent_id -> :expanded
+            i == current_index and is_running -> :running
+            i == current_index and is_error -> :error
+            i == current_index -> :awaiting
+            true -> :pending
+          end
+
+          base = %{id: s.id, label: s.label, status: status}
+          base = case Map.get(summaries, s.id) do
+            nil ->
+              case summarize_step_result(Map.get(Process.get(:step_context, %{}), s.id)) do
+                nil -> base
+                fallback -> Map.put(base, :summary, fallback)
+              end
+            summary -> Map.put(base, :summary, summary)
+          end
+
+          cond do
+            # Active substep expansion (currently running substeps)
+            s.id == parent_id and status == :expanded ->
+              sub_list = substep_specs |> Enum.with_index() |> Enum.map(fn {ss, si} ->
+                sub_status = cond do
+                  si < substep_index -> :complete
+                  si == substep_index and is_running -> :running
+                  si == substep_index and is_error -> :error
+                  si == substep_index -> :awaiting
+                  true -> :pending
+                end
+                sub_base = %{id: ss.id, label: ss.label, status: sub_status}
+                case Map.get(summaries, ss.id) do
+                  nil ->
+                    case summarize_step_result(Map.get(Process.get(:substep_context, %{}), ss.id)) do
+                      nil -> sub_base
+                      fallback -> Map.put(sub_base, :summary, fallback)
+                    end
+                  summary -> Map.put(sub_base, :summary, summary)
+                end
+              end)
+              Map.put(base, :substeps, sub_list)
+
+            # Completed parent with saved substep info — attach for post-completion browsing
+            status in [:complete, :skipped] and Map.has_key?(completed_substeps_info, s.id) ->
+              saved_specs = Map.get(completed_substeps_info, s.id)
+              sub_list = Enum.map(saved_specs, fn ss ->
+                sub_status = case Map.get(summaries, ss.id) do
+                  "(skipped)" -> :skipped
+                  _ -> :complete
+                end
+                sub_base = %{id: ss.id, label: ss.label, status: sub_status}
+                case Map.get(summaries, ss.id) do
+                  nil ->
+                    ctx = Map.get(Process.get(:step_context, %{}), s.id)
+                    sub_result = if is_map(ctx), do: Map.get(ctx, ss.id), else: nil
+                    case summarize_step_result(sub_result) do
+                      nil -> sub_base
+                      fallback -> Map.put(sub_base, :summary, fallback)
+                    end
+                  summary -> Map.put(sub_base, :summary, summary)
+                end
+              end)
+              Map.put(base, :substeps, sub_list)
+
+            true ->
+              base
+          end
+        end)
+      end
+
+      # Extract a short summary string from step findings for inline display.
+      defp summarize_step_findings(findings) when is_list(findings) and findings != [] do
+        detail = to_string(hd(findings).details)
+        if String.length(detail) > 80, do: String.slice(detail, 0, 77) <> "...", else: detail
+      end
+      defp summarize_step_findings(_), do: nil
+
+      # Extract a 1-line summary from a step's result value (fallback when no findings summary).
+      defp summarize_step_result(nil), do: nil
+      defp summarize_step_result(:skipped), do: nil
+      defp summarize_step_result(result) when is_binary(result) do
+        line = result |> String.split("\n") |> hd() |> String.trim()
+        if line == "", do: nil, else: truncate_summary(line, 60)
+      end
+      defp summarize_step_result(result) when is_list(result) do
+        "#{length(result)} items"
+      end
+      defp summarize_step_result(result) when is_map(result) do
+        cond do
+          Map.has_key?(result, :error) ->
+            err = result.error |> to_string() |> String.split("\n") |> hd() |> String.trim()
+            "Error: #{truncate_summary(err, 54)}"
+          Map.has_key?(result, :user_prompt) or Map.has_key?(result, :system_prompt) ->
+            size = result |> inspect() |> byte_size()
+            "Prompt · #{format_byte_size(size)}"
+          Map.has_key?(result, :tool_name) ->
+            "Tool: #{result.tool_name}"
+          Map.has_key?(result, :tool_use) ->
+            "Tool: #{result.tool_use}"
+          Map.has_key?(result, :output) ->
+            result.output |> to_string() |> String.split("\n") |> hd() |> String.trim() |> truncate_summary(60)
+          Map.has_key?(result, :result) ->
+            result.result |> to_string() |> String.split("\n") |> hd() |> String.trim() |> truncate_summary(60)
+          Map.has_key?(result, :response) ->
+            result.response |> to_string() |> String.split("\n") |> hd() |> String.trim() |> truncate_summary(60)
+          map_size(result) == 0 ->
+            nil
+          true ->
+            inspect(result) |> truncate_summary(60)
+        end
+      end
+      defp summarize_step_result(_result), do: nil
+
+      defp truncate_summary(str, max) do
+        if String.length(str) > max, do: String.slice(str, 0, max - 3) <> "...", else: str
+      end
+
+      defp format_byte_size(bytes) when bytes < 1024, do: "#{bytes} B"
+      defp format_byte_size(bytes), do: "#{Float.round(bytes / 1024, 1)} KB"
+
+      # Shared helper to enter substep mode (used by both :expand_substeps and {:expand_substeps, specs})
+      defp enter_substep_mode(step_id, substep_specs, ag_state, state,
+                              step_specs, step_index, step_context, step_findings, phase) do
+        substep_ids = Enum.map(substep_specs, & &1.id)
+        Logger.info("Expanding #{step_id} into #{length(substep_ids)} substeps: #{inspect(substep_ids)}")
+
+        # Enter substep mode
+        Process.put(:substep_parent_id, step_id)
+        Process.put(:substep_queue, substep_ids)
+        Process.put(:substep_specs, substep_specs)
+        Process.put(:substep_index, 0)
+        Process.put(:substep_context, %{})
+        Process.put(:substep_findings, [])
+
+        # Broadcast: parent :expanded, first substep :awaiting
+        broadcast_step_update(ag_state, %{
+          phase: phase,
+          status: :step_mode,
+          steps: build_step_broadcast(step_specs, step_index,
+            parent_id: step_id, substep_specs: substep_specs, substep_index: 0, summaries: Process.get(:step_summaries, %{})),
+          findings: step_findings,
+          step_results: step_context
+        })
+
+        maybe_schedule_slow_run_advance()
+        {:noreply, state}
+      end
+
+      defp broadcast_step_update(%Agent{} = ag_state, progress) do
+        uuid = uuid()
+        # Auto-include step timings in every step progress broadcast
+        progress = Map.put_new(progress, :step_timings, step_timings())
+        Merlinex.Utils.PubSub.broadcast(
+          topic: {:agent_update, uuid},
+          msg: {:agent_phase_progress, progress}
+        )
+      end
+
+      defp broadcast_chat_message(%Agent{} = _ag_state, message) do
+        uuid = uuid()
+        Merlinex.Utils.PubSub.broadcast(
+          topic: {:agent_update, uuid},
+          msg: {:agent_chat_message, message}
+        )
+      end
+
+      defp broadcast_background_task_event(%Agent{}, event) do
+        Merlinex.Utils.PubSub.broadcast(
+          topic: {:agent_update, uuid()},
+          msg: {:background_task_event, event}
+        )
+      end
+
+      @doc """
+      Returns unread chat messages for the agent. Useful for agents that want
+      to check for new messages manually in their perceive/plan callbacks.
+      """
+      def unread_chat_messages(%Agent{} = agent) do
+        history = agent.chat_history || []
+        read_idx = agent.chat_read_index || 0
+        Enum.drop(history, read_idx)
+      end
+
+      defp inject_chat_percepts(percepts, %Agent{} = agent) do
+        history = agent.chat_history || []
+        read_idx = agent.chat_read_index || 0
+        unread = Enum.drop(history, read_idx)
+
+        if unread == [] do
+          {percepts, agent}
+        else
+          chat_percepts = Enum.map(unread, fn msg ->
+            %{type: :chat_message, role: msg["role"], content: msg["content"], timestamp: msg["timestamp"]}
+          end)
+          {chat_percepts ++ percepts, %{agent | chat_read_index: length(history)}}
+        end
+      end
+
+      defp inject_background_task_percepts(percepts) do
+        completed = Process.get(:completed_background_tasks, [])
+        if completed == [] do
+          percepts
+        else
+          Process.put(:completed_background_tasks, [])
+          task_percepts = Enum.map(completed, fn task ->
+            %{type: :background_task_result, task_id: task.id, source_phase: task.phase,
+              result: task.result, label: task.label}
+          end)
+          task_percepts ++ percepts
         end
       end
 
@@ -502,79 +1935,148 @@ defmodule Memelex.Agents.Behaviour do
       end
 
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: s} = _agent_s} = state) when s in [:inactive, :paused] do
-        Logger.warn "#{__MODULE__} cannot do work as it's inactive."
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :inactive}} = state) do
+        Logger.debug "#{__MODULE__} not running autonomously (status: inactive)"
         {:noreply, state}
       end
 
       # Core Activation Workflow - FIVE (Framework for Iterative Voluntas Execution)
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :perceive} = agent} = state) do
-        case extract_result(perceive(state)) do
-          {:ok, percepts, notes} ->
-            Logger.info "finished perceiving..."
-            new_agent = %{agent | percepts: percepts, loop_phase: :plan}
-              |> append_to_history(:perceive, input: agent.evaluation, output: percepts, notes: notes)
-            new_state = %{state | data: new_agent}
-            save_state(new_state)
-            schedule_work_loop(new_state)
-            {:noreply, new_state}
+      # Only runs when status is :active and current phase policy is :auto
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :perceive, run_policy: rp} = agent} = state) do
+        if Map.get(rp || %{}, :perceive, :await_approval) != :auto do
+          Logger.debug("#{__MODULE__} perceive phase awaits approval, ignoring :work")
+          {:noreply, state}
+        else
+          case handle_phase_result(perceive(state), :perceive, agent, state) do
+            {:ok, percepts, notes} ->
+              record_phase_success(:perceive)
+              {percepts, agent} = inject_chat_percepts(percepts, agent)
+              percepts = inject_background_task_percepts(percepts)
+              Logger.info "finished perceiving..."
+              new_agent = %{agent | percepts: percepts, loop_phase: :plan}
+                |> append_to_history(:perceive, input: agent.evaluation, output: percepts, notes: notes)
+              new_state = %{state | data: new_agent}
+              save_state(new_state)
+              generate_phase_summary(:perceive, agent.evaluation, percepts)
+              if should_auto_continue?(agent, :perceive), do: schedule_work_loop(nil)
+              {:noreply, new_state}
 
-          {:error, reason} ->
-            Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
-            {:noreply, state}
+            {:error, reason} ->
+              Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+              unless record_phase_failure(:perceive) do
+                if should_auto_continue?(agent, :perceive), do: schedule_work_loop(nil)
+              end
+              {:noreply, state}
+          end
         end
       end
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :plan} = agent} = state) do
-        case extract_result(plan(state)) do
-          {:ok, plans, notes} ->
-            Logger.info "finished planning..."
-            new_agent = %{agent | plans: plans, loop_phase: :act}
-              |> append_to_history(:plan, input: agent.percepts, output: plans, notes: notes)
-            new_state = %{state | data: new_agent}
-            save_state(new_state)
-            schedule_work_loop(new_state)
-            {:noreply, new_state}
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :plan, run_policy: rp} = agent} = state) do
+        if Map.get(rp || %{}, :plan, :await_approval) != :auto do
+          Logger.debug("#{__MODULE__} plan phase awaits approval, ignoring :work")
+          {:noreply, state}
+        else
+          case handle_phase_result(plan(state), :plan, agent, state) do
+            {:ok, plans, notes} ->
+              record_phase_success(:plan)
+              Logger.info "finished planning..."
+              new_agent = %{agent | plans: plans, loop_phase: :act}
+                |> append_to_history(:plan, input: agent.percepts, output: plans, notes: notes)
+              new_state = %{state | data: new_agent}
+              save_state(new_state)
+              generate_phase_summary(:plan, agent.percepts, plans)
+              if should_auto_continue?(agent, :plan), do: schedule_work_loop(nil)
+              {:noreply, new_state}
 
-          {:error, reason} ->
-            Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
-            {:noreply, state}
+            {:error, reason} ->
+              Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+              unless record_phase_failure(:plan) do
+                if should_auto_continue?(agent, :plan), do: schedule_work_loop(nil)
+              end
+              {:noreply, state}
+          end
         end
       end
 
-      # act out each plan in it's own work cycle
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, plans: [_p], loop_phase: :act} = agent} = state) do
-        case extract_result(act(state)) do
-          {:ok, results, notes} ->
-            Logger.info "finished acting..."
-            new_agent = %{agent | results: results, loop_phase: :adapt}
-              |> append_to_history(:act, input: agent.plans, output: results, notes: notes)
-            new_state = %{state | data: new_agent}
-            save_state(new_state)
-            schedule_work_loop(new_state)
-            {:noreply, new_state}
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :act, run_policy: rp} = agent} = state) do
+        if Map.get(rp || %{}, :act, :await_approval) != :auto do
+          Logger.debug("#{__MODULE__} act phase awaits approval, ignoring :work")
+          {:noreply, state}
+        else
+          case handle_phase_result(act(state), :act, agent, state) do
+            {:ok, results, notes} ->
+              record_phase_success(:act)
+              Logger.info "finished acting..."
+              new_agent = %{agent | results: results, loop_phase: :adapt}
+                |> append_to_history(:act, input: agent.plans, output: results, notes: notes)
+              new_state = %{state | data: new_agent}
+              save_state(new_state)
+              generate_phase_summary(:act, agent.plans, results)
+              if should_auto_continue?(agent, :act), do: schedule_work_loop(nil)
+              {:noreply, new_state}
 
-          {:error, reason} ->
-            Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
-            {:noreply, state}
+            {:error, reason} ->
+              Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+              unless record_phase_failure(:act) do
+                if should_auto_continue?(agent, :act), do: schedule_work_loop(nil)
+              end
+              {:noreply, state}
+          end
         end
       end
 
-      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :adapt} = agent} = state) do
-        case extract_result(adapt(state)) do
-          {:ok, evaluation, notes} ->
-            Logger.info "finished adapting..."
-            #TODO here make a log entry for each finished loop
-            new_agent = %{agent | evaluation: evaluation, loop_phase: :perceive}
-              |> append_to_history(:adapt, input: agent.results, output: evaluation, notes: notes)
-            new_state = %{state | data: new_agent}
-            save_state(new_state)
-            schedule_work_loop(new_state)
-            {:noreply, new_state}
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :adapt, run_policy: rp} = agent} = state) do
+        if Map.get(rp || %{}, :adapt, :await_approval) != :auto do
+          Logger.debug("#{__MODULE__} adapt phase awaits approval, ignoring :work")
+          {:noreply, state}
+        else
+          case handle_phase_result(adapt(state), :adapt, agent, state) do
+            {:ok, evaluation, notes} ->
+              record_phase_success(:adapt)
+              Logger.info "finished adapting..."
+              new_agent = %{agent | evaluation: evaluation, loop_phase: :perceive}
+                |> append_to_history(:adapt, input: agent.results, output: evaluation, notes: notes)
+              new_state = %{state | data: new_agent}
+              save_state(new_state)
+              generate_phase_summary(:adapt, agent.results, evaluation)
+              if should_auto_continue?(agent, :adapt), do: schedule_work_loop(nil)
+              {:noreply, new_state}
 
-          {:error, reason} ->
-            Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
-            {:noreply, state}
+            {:error, reason} ->
+              Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+              unless record_phase_failure(:adapt) do
+                if should_auto_continue?(agent, :adapt), do: schedule_work_loop(nil)
+              end
+              {:noreply, state}
+          end
+        end
+      end
+
+      def handle_cast(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: :calibrate, run_policy: rp} = agent} = state) do
+        if Map.get(rp || %{}, :calibrate, :auto) != :auto do
+          Logger.debug("#{__MODULE__} calibrate phase awaits approval, ignoring :work")
+          {:noreply, state}
+        else
+          case handle_phase_result(calibrate(state), :calibrate, agent, state) do
+            {:ok, evaluation, notes} ->
+              record_phase_success(:calibrate)
+              Logger.info "finished calibrating..."
+              Process.delete(:cycle_run_id)
+              new_agent = %{agent | evaluation: evaluation, loop_phase: :perceive}
+                |> append_to_history(:calibrate, input: agent.evaluation, output: evaluation, notes: notes)
+              new_state = %{state | data: new_agent}
+              save_state(new_state)
+              generate_phase_summary(:calibrate, agent.evaluation, evaluation)
+              if should_auto_continue?(agent, :calibrate), do: schedule_work_loop(nil)
+              {:noreply, new_state}
+
+            {:error, reason} ->
+              Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
+              unless record_phase_failure(:calibrate) do
+                if should_auto_continue?(agent, :calibrate), do: schedule_work_loop(nil)
+              end
+              {:noreply, state}
+          end
         end
       end
 
@@ -583,18 +2085,78 @@ defmodule Memelex.Agents.Behaviour do
         {:noreply, state}
       end
 
-      # functionally these are the same (handle_info/handle_cast), but it's only possible to 'send' after a timer, not 'cast'
+      # :work arrives from schedule_work_loop (Process.send_after).
+      # For step-mode phases, delegate to :nudge so the step pipeline runs
+      # instead of calling the atomic finalizer with empty step_context.
+      def handle_info(:work, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase}} = state) do
+        if step_mode_for_phase?(phase) and Process.get(:step_queue) == nil do
+          GenServer.cast(self(), :nudge)
+          {:noreply, state}
+        else
+          handle_cast(:work, state)
+        end
+      end
+
       def handle_info(:work, state) do
         handle_cast(:work, state)
       end
 
-      # def handle_cast(:work, state) do
-      #   raise "got work but it's not valid #{inspect state}"
-      # end
-      # def document_cycle(state)  do
-      #   IO.puts "NEED TO DOCUMENT CYCLE"
-      #   :cycle_complete
-      # end
+      # Executive summary: async LLM call updates the most recent history entry
+      def handle_cast({:update_history_summary, phase, summary}, %Memelex.TidBit{data: %Agent{} = agent} = t_state) do
+        updated_history = update_latest_entry(agent.history, to_string(phase), fn entry ->
+          Map.put(entry, "summary", summary)
+        end)
+        new_agent = %{agent | history: updated_history}
+        new_state = %{t_state | data: new_agent}
+        save_state(new_state)
+        {:noreply, new_state}
+      end
+
+      def handle_cast({:update_history_summary, _phase, _summary}, state), do: {:noreply, state}
+
+      # Catch-all: prevent crashes from unmatched casts (critical for long-running agents)
+      def handle_cast(msg, state) do
+        Logger.warning("#{__MODULE__} received unmatched cast: #{inspect(msg, limit: 3, printable_limit: 200)}")
+        {:noreply, state}
+      end
+
+      defp generate_phase_summary(phase, input, output) do
+        agent_name = __MODULE__ |> to_string() |> String.split(".") |> List.last()
+        agent_pid = self()
+
+        Task.start(fn ->
+          prompt = """
+          You are summarizing what an AI agent phase just did. Be concise (2-5 sentences).
+
+          Agent: #{agent_name}
+          Phase: #{phase}
+          Input: #{safe_inspect_for_summary(input)}
+          Output: #{safe_inspect_for_summary(output)}
+
+          Write a brief executive summary of what happened in this phase. Focus on:
+          what was done, what was found/decided/produced, and any notable side effects.
+          """
+
+          case Quicksilver.LlmEngine.complete(
+            [%{role: "user", content: prompt}],
+            backend: :claude_cli, max_tokens: 200
+          ) do
+            {:ok, summary} ->
+              GenServer.cast(agent_pid, {:update_history_summary, phase, String.trim(summary)})
+            {:error, _} -> :ok
+          end
+        end)
+      end
+
+      defp update_latest_entry(history, phase_str, update_fn) do
+        case Enum.split_while(history, fn e -> e["phase"] != phase_str end) do
+          {before, [target | rest]} -> before ++ [update_fn.(target) | rest]
+          _ -> history
+        end
+      end
+
+      defp safe_inspect_for_summary(nil), do: "(none)"
+      defp safe_inspect_for_summary(term), do: inspect(term, limit: 100, printable_limit: 300)
 
       # Default Implementations for Workflow Steps
       def perceive(state) do
@@ -625,19 +2187,442 @@ defmodule Memelex.Agents.Behaviour do
         {:ok, []}
       end
 
-      # Fallback for unknown instructions
-      # def handle_cast({:instruction, unknown}, state) do
-      #   Logger.warn("#{__MODULE__}: Unknown instruction: #{inspect(unknown)}")
-      #   {:noreply, state}
-      # end
+      def calibrate(_state) do
+        Logger.warning("#{__MODULE__}: calibrate/1 not implemented — override this callback!")
+        {:error, :not_implemented}
+      end
 
-      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1
+      def describe_phase(:perceive), do: [%{id: :observe, label: "Gather observations"}]
+      def describe_phase(:plan), do: [%{id: :analyze, label: "Analyze percepts and form plans"}]
+      def describe_phase(:act), do: [%{id: :execute, label: "Execute plans"}]
+      def describe_phase(:adapt), do: [%{id: :evaluate, label: "Evaluate results"}]
+      def describe_phase(:calibrate), do: [%{id: :calibrate, label: "Calibrate"}]
+      def describe_phase(_), do: []
 
+      def execute_step(_step_id, _phase, _context), do: :not_implemented
 
-      # def handle_info(:work, %Agent{status: s} = state) do
-      #   Logger.warn("#{__MODULE__} has status: #{inspect(s)}, not doing work.")
-      #   {:noreply, state}
-      # end
+      @max_context_value_chars 4_000
+
+      @doc """
+      Curate the step context before passing it to a step.
+
+      Called before each `execute_step/3` with the accumulated context.
+      Override in your agent to filter, summarize, or reshape context per step.
+
+      The default implementation auto-summarizes large values: any string or
+      inspected value over #{@max_context_value_chars} chars gets truncated.
+      Map values are recursively summarized.
+      """
+      def curate_context(_step_id, _phase, context) do
+        summarize_context_values(context)
+      end
+
+      defp summarize_context_values(map) when is_map(map) do
+        Map.new(map, fn {k, v} -> {k, summarize_value(v)} end)
+      end
+
+      defp summarize_value(v) when is_binary(v) and byte_size(v) > @max_context_value_chars do
+        String.slice(v, 0, @max_context_value_chars) <> "\n[... truncated from #{byte_size(v)} bytes]"
+      end
+      defp summarize_value(v) when is_map(v) do
+        Map.new(v, fn {k, inner} -> {k, summarize_value(inner)} end)
+      end
+      defp summarize_value(v) when is_list(v) do
+        Enum.map(v, &summarize_value/1)
+      end
+      defp summarize_value(v), do: v
+
+      @doc "List phases that support step-by-step execution. Override in agent."
+      def step_phases, do: []
+
+      @doc "Directory for persisting step data. Return nil to disable. Override in agent."
+      def step_log_dir, do: nil
+
+      @doc "Retrieve accumulated step context during phase finalization"
+      def step_context do
+        Process.get(:finalize_step_context, %{})
+      end
+
+      defp step_timings, do: Process.get(:step_timings, %{})
+
+      @doc "Get the stream callback for the currently running step (for passing to ClaudeCli)"
+      def stream_callback do
+        Process.get(:step_stream_callback, fn _ -> :ok end)
+      end
+
+      @doc "Stop a running CLI stream. Sends :stop_stream directly to the process mailbox
+      so the collect_stream_output receive loop picks it up immediately."
+      def stop_stream do
+        send(self(), :stop_stream)
+      end
+
+      @doc "Return the configured LLM backend atom for a given phase, or the default."
+      def llm_backend_for_phase(phase) when phase in [:perceive, :plan, :act, :adapt, :calibrate] do
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            case get_in(config, ["llm_backends", to_string(phase)]) do
+              nil -> default_llm_backend()
+              str -> String.to_existing_atom(str)
+            end
+          _ -> default_llm_backend()
+        end
+      end
+
+      def default_llm_backend, do: :claude_cli
+
+      @doc "Default config values. Override in agent to set per-phase models, backends, etc."
+      def default_config, do: %{}
+
+      @doc "Return configured LLM model for a phase, or nil (uses backend default)."
+      def llm_model_for_phase(phase) when phase in [:perceive, :plan, :act, :adapt, :calibrate] do
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            get_in(config, ["llm_models", to_string(phase)])
+          _ -> nil
+        end
+      end
+
+      @doc "Return configured LLM backend for a specific step, falling back to phase backend."
+      def llm_backend_for_step(step_id, phase) do
+        step_key = "#{phase}.#{step_id}"
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            case get_in(config, ["llm_backends", step_key]) do
+              nil -> llm_backend_for_phase(phase)
+              str -> String.to_existing_atom(str)
+            end
+          _ -> llm_backend_for_phase(phase)
+        end
+      end
+
+      @doc "Return configured LLM model for a specific step, falling back to phase model."
+      def llm_model_for_step(step_id, phase) do
+        step_key = "#{phase}.#{step_id}"
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            get_in(config, ["llm_models", step_key]) || llm_model_for_phase(phase)
+          _ -> llm_model_for_phase(phase)
+        end
+      end
+
+      @probe_cache_ttl_ms 60_000
+
+      @doc "Return configured LLM timeout for a specific step, falling back to phase-level or default (600s)."
+      def llm_timeout_for_step(step_id, phase) do
+        step_key = "#{phase}.#{step_id}"
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            case get_in(config, ["llm_timeouts", step_key]) do
+              nil ->
+                case get_in(config, ["llm_timeouts", to_string(phase)]) do
+                  nil -> 600_000
+                  ms -> ms
+                end
+              ms -> ms
+            end
+          _ -> 600_000
+        end
+      end
+
+      @doc "Complete using per-step LLM backend/model/timeout configuration. Probes Claude CLI before committing."
+      def llm_complete_for_step(messages, step_id, phase, opts \\ []) do
+        backend = llm_backend_for_step(step_id, phase)
+        model = llm_model_for_step(step_id, phase)
+        timeout = llm_timeout_for_step(step_id, phase)
+        opts = Keyword.put_new(opts, :backend, backend)
+        opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        opts = Keyword.put_new(opts, :timeout, timeout)
+
+        # Pre-flight probe for Claude CLI — cached for 60s
+        if backend == :claude_cli do
+          case cached_probe() do
+            :ok ->
+              {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+              Quicksilver.LlmEngine.complete(messages, opts)
+            {:error, reason} ->
+              Logger.error("LLM probe failed for #{step_id}: #{inspect(reason)}")
+              {:error, {:llm_unavailable, reason}}
+          end
+        else
+          {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+          Quicksilver.LlmEngine.complete(messages, opts)
+        end
+      end
+
+      defp cached_probe do
+        now = System.monotonic_time(:millisecond)
+        case Process.get(:llm_probe_cache) do
+          {result, ts} when now - ts < @probe_cache_ttl_ms -> result
+          _ ->
+            result = Quicksilver.LlmEngine.Backends.ClaudeCli.probe(timeout: 10_000)
+            Process.put(:llm_probe_cache, {result, now})
+            result
+        end
+      end
+
+      @doc """
+      Check if the configured LLM backend for a phase is available.
+      Use instead of checking a specific backend module directly.
+      """
+      def llm_available?(phase) do
+        backend = llm_backend_for_phase(phase)
+        case Quicksilver.LlmEngine.health_check(backend: backend) do
+          :ok -> true
+          _ -> false
+        end
+      end
+
+      @doc """
+      Send a completion through LlmEngine using the configured backend for the given phase.
+      Falls back to `complete/2` if the backend doesn't support stateful completions.
+
+      Use this instead of calling backend modules directly so the control panel
+      backend selection is respected.
+
+      For non-CLI backends, `:system_prompt` option is auto-converted to a system message.
+      """
+      def llm_complete(messages, phase, opts \\ []) do
+        backend = llm_backend_for_phase(phase)
+        model = llm_model_for_phase(phase)
+        opts = Keyword.put_new(opts, :backend, backend)
+        opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+        Quicksilver.LlmEngine.complete(messages, opts)
+      end
+
+      def llm_complete_with_state(messages, state, phase, opts \\ []) do
+        backend = llm_backend_for_phase(phase)
+        model = llm_model_for_phase(phase)
+        opts = Keyword.put_new(opts, :backend, backend)
+        opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+        opts = sanitize_opts_for_backend(opts, backend)
+        Quicksilver.LlmEngine.complete_with_state(messages, state, opts)
+      end
+
+      @doc """
+      Run a multi-turn conversation with tool calling via Quicksilver.Conversation.
+
+      Use this for non-CLI backends that need a tool loop. Claude CLI has its own
+      internal tool loop, so it should use `llm_complete_with_state/4` directly.
+
+      Returns `{:ok, response_text, updated_conversation}` or `{:error, reason}`.
+      """
+      def llm_conversation(user_message, phase, opts \\ []) do
+        backend = llm_backend_for_phase(phase)
+        model = llm_model_for_phase(phase)
+        opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+
+        conv = Quicksilver.Conversation.new(
+          system_prompt: Keyword.get(opts, :system_prompt),
+          tools: Keyword.get(opts, :tools, :all),
+          backend: backend,
+          backend_state: Keyword.get(opts, :backend_state, %{}),
+          stream_callback: Keyword.get(opts, :stream_callback),
+          workspace_root: Keyword.get(opts, :workspace_root),
+          max_iterations: Keyword.get(opts, :max_iterations, 50),
+          per_iteration_timeout: Keyword.get(opts, :timeout, 300_000),
+          approve: Keyword.get(opts, :approve)
+        )
+
+        Quicksilver.Conversation.send(conv, user_message)
+      end
+
+      # For non-CLI backends, convert :system_prompt option into a leading system message
+      defp maybe_inject_system_message(messages, opts, :claude_cli), do: {messages, opts}
+      defp maybe_inject_system_message(messages, opts, _backend) do
+        case Keyword.pop(opts, :system_prompt) do
+          {nil, opts} -> {messages, opts}
+          {sys, opts} -> {[%{role: "system", content: sys} | messages], opts}
+        end
+      end
+
+      # CLI-specific options that non-CLI backends don't understand
+      @cli_only_keys [:max_turns, :cwd, :add_dirs, :disallowed_tools, :allowed_tools, :permission_mode]
+
+      # Strip CLI-specific options for non-CLI backends and apply sensible defaults.
+      # Local LLMs are much slower — enforce generous minimum timeout.
+      defp sanitize_opts_for_backend(opts, :claude_cli), do: opts
+      defp sanitize_opts_for_backend(opts, _backend) do
+        opts = Keyword.drop(opts, @cli_only_keys)
+
+        # Local LLMs at ~40 tok/s need ~100s just for 4096 tokens of generation,
+        # plus prompt processing. 5 minutes is a safe floor.
+        min_timeout = 300_000
+        case Keyword.get(opts, :timeout) do
+          t when is_integer(t) and t < min_timeout ->
+            Keyword.put(opts, :timeout, min_timeout)
+          _ ->
+            opts
+        end
+      end
+
+      defp step_mode_for_phase?(phase) do
+        phase in step_phases()
+      end
+
+      defp stream_callback_for_step(step_id, phase) do
+        agent_uuid = uuid()
+
+        # Open a stream log file alongside step logs
+        stream_log_path = case step_log_dir() do
+          nil -> nil
+          dir ->
+            run_id = Process.get(:step_run_id) || "unknown"
+            phase_dir = Path.join([dir, run_id, to_string(phase)])
+            File.mkdir_p!(phase_dir)
+            path = Path.join(phase_dir, "#{step_id}_stream.log")
+            File.write!(path, "# Stream log for #{step_id} (#{phase}) — #{DateTime.utc_now() |> DateTime.to_iso8601()}\n")
+            Logger.info("Stream log: #{path}")
+            path
+        end
+
+        fn event ->
+          # Write to stream log file — any event with :text gets written directly
+          if stream_log_path do
+            line = case event do
+              %{text: text} when is_binary(text) -> text
+              %{type: :result} -> "\n[RESULT]\n"
+              %{type: :error, message: msg} -> "\n[ERROR] #{msg}\n"
+              other -> "[EVENT] #{inspect(other, limit: 3)}\n"
+            end
+            File.write!(stream_log_path, line, [:append])
+          end
+
+          # Broadcast to GUI
+          Merlinex.Utils.PubSub.broadcast(
+            topic: {:agent_update, agent_uuid},
+            msg: {:agent_stream_event, %{step_id: step_id, phase: phase, event: event}}
+          )
+        end
+      end
+
+      defp maybe_persist_step(phase, step_id, step_index, result, findings) do
+        case step_log_dir() do
+          nil -> :ok
+          dir ->
+            run_id = Process.get(:step_run_id)
+            phase_dir = Path.join([dir, run_id, to_string(phase)])
+            File.mkdir_p!(phase_dir)
+
+            filename = "#{step_index}_#{step_id}.json"
+            path = Path.join(phase_dir, filename)
+
+            data = %{
+              step_id: step_id,
+              phase: phase,
+              index: step_index,
+              timestamp: DateTime.utc_now() |> DateTime.to_iso8601(),
+              result: result,
+              findings: findings,
+              summary: summarize_step_findings(findings)
+            }
+
+            case Jason.encode(data, pretty: true) do
+              {:ok, json} -> File.write!(path, json)
+              {:error, _} ->
+                # Fallback for non-encodable data
+                File.write!(path, inspect(data, pretty: true, limit: :infinity, printable_limit: :infinity))
+            end
+        end
+      rescue
+        e -> Logger.warning("Failed to persist step #{step_id}: #{inspect(e)}")
+      end
+
+      defp maybe_persist_phase_summary(phase, context, findings) do
+        case step_log_dir() do
+          nil -> :ok
+          dir ->
+            run_id = Process.get(:step_run_id)
+            phase_dir = Path.join([dir, run_id, to_string(phase)])
+            File.mkdir_p!(phase_dir)
+
+            path = Path.join(phase_dir, "_summary.json")
+
+            data = %{
+              phase: phase,
+              timestamp: DateTime.utc_now() |> DateTime.to_iso8601(),
+              step_count: map_size(context),
+              steps_completed: Map.keys(context),
+              total_findings: length(findings)
+            }
+
+            case Jason.encode(data, pretty: true) do
+              {:ok, json} -> File.write!(path, json)
+              {:error, _} -> File.write!(path, inspect(data, pretty: true))
+            end
+        end
+      rescue
+        e -> Logger.warning("Failed to persist phase summary: #{inspect(e)}")
+      end
+
+      # ── Async step helpers ──
+
+      # Replacement for Task.async_nolink/1 (removed in Elixir 1.18).
+      # Spawns a monitored process that sends {ref, result} on completion,
+      # matching the pattern expected by handle_info({ref, result}, state).
+      # Uses the monitor ref as the result tag so both {ref, result} and
+      # {:DOWN, ref, ...} use the same ref for lookup in :background_tasks.
+      defp spawn_task_nolink(fun) do
+        parent = self()
+        owner_ref = make_ref()
+        {pid, monitor_ref} = spawn_monitor(fn ->
+          # Wait for parent to tell us the monitor ref to use as result tag
+          ref = receive do
+            {:task_ref, ^owner_ref, r} -> r
+          after
+            5_000 -> owner_ref  # fallback
+          end
+          result = fun.()
+          send(parent, {ref, result})
+        end)
+        # Tell child which ref to use
+        send(pid, {:task_ref, owner_ref, monitor_ref})
+        %{pid: pid, ref: monitor_ref}
+      end
+
+      defp unwrap_step_result({:step_result, inner, writeback}), do: {inner, writeback}
+      defp unwrap_step_result(other), do: {other, %{}}
+
+      defp apply_pdict_writeback(wb) when is_map(wb) do
+        for {k, v} <- wb, not is_nil(v), do: Process.put(k, v)
+      end
+      defp apply_pdict_writeback(_), do: :ok
+
+      defp should_calibrate?(%Agent{config: config}) do
+        count = get_in(config || %{}, ["cycle_count"]) || 0
+        count > 0 and rem(count, 5) == 0
+      end
+
+      @doc "Return the calibrate tier based on cycle count: :calibrate_20, :calibrate_5, or nil."
+      def calibrate_tier(%Agent{config: config}) do
+        count = get_in(config || %{}, ["cycle_count"]) || 0
+        cond do
+          count > 0 and rem(count, 20) == 0 -> :calibrate_20
+          count > 0 and rem(count, 5) == 0 -> :calibrate_5
+          true -> nil
+        end
+      end
+
+      defp increment_cycle_count(config) do
+        config = config || %{}
+        count = get_in(config, ["cycle_count"]) || 0
+        put_in(config, ["cycle_count"], count + 1)
+      end
+
+      defp kill_running_step_task do
+        case Process.get(:step_running_task) do
+          %Task{ref: ref, pid: pid} ->
+            Process.demonitor(ref, [:flush])
+            Process.exit(pid, :kill)
+            tasks = Process.get(:background_tasks, %{})
+            Process.put(:background_tasks, Map.delete(tasks, ref))
+            Process.put(:step_running_task, nil)
+          _ -> :ok
+        end
+      end
+
+      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 3, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0
 
       @max_reboot_attempts 5
       def handle_info(:reboot, {:boot_failed, retries: x})
@@ -662,50 +2647,131 @@ defmodule Memelex.Agents.Behaviour do
 
         {:noreply, :boot_failed}
       end
+      # Background task completed successfully — {ref, result} is the standard Task pattern
+      def handle_info({ref, result}, %Memelex.TidBit{data: %Agent{} = ag} = state) when is_reference(ref) do
+        Process.demonitor(ref, [:flush])
 
-      # def handle_info(
-      #       :work,
-      #       %Memelex.TidBit{data: %Agent{status: s}} = state
-      #     )
-      #     when s in [:active, :manual] do
-      #   Logger.debug("#{__MODULE__} doing work...")
+        tasks = Process.get(:background_tasks, %{})
+        case Map.pop(tasks, ref) do
+          {{:step_task, meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Process.put(:step_running_task, nil)
+            {actual_result, writeback} = unwrap_step_result(result)
+            apply_pdict_writeback(writeback)
+            handle_step_task_result(actual_result, meta, state)
 
-      #   case do_work(state) do
-      #     {:ok, ^state} ->
-      #       Logger.debug("#{__MODULE__} completed work, but no state change")
-      #       {:noreply, state}
+          {{:substep_task, meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Process.put(:step_running_task, nil)
+            {actual_result, writeback} = unwrap_step_result(result)
+            apply_pdict_writeback(writeback)
+            handle_substep_task_result(actual_result, meta, state)
 
-      #     {:ok, %Memelex.TidBit{} = new_state} ->
-      #       IO.puts("YES CHANGE")
-      #       # if new_state != state do
-      #       #   save_state(new_state.data)
-      #       # end
+          {{:chat_response, _original_message}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            handle_background_chat_result(result, state)
 
-      #       save_state(new_state.data)
-      #       schedule_work_loop(new_state)
-      #       # Logger.debug("#{__MODULE__} work complete.")
-      #       {:noreply, new_state}
+          {{:phase_task, task_meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            completed = Process.get(:completed_background_tasks, [])
+            Process.put(:completed_background_tasks, completed ++ [%{
+              id: task_meta.id, phase: task_meta.phase, label: task_meta.label,
+              result: result, spawned_at: task_meta.spawned_at, completed_at: DateTime.utc_now()
+            }])
+            broadcast_background_task_event(ag, %{type: :completed, task_id: task_meta.id, phase: task_meta.phase, label: task_meta.label, result: result})
+            {:noreply, state}
 
-      #     # {:ok, new_state} when is_map(new_state) ->
-      #     #   # Logger.debug("#{__MODULE__} work complete.")
-      #     #   save_state(new_state.data)
-      #     #   schedule_work_loop(new_state)
-      #     #   {:noreply, new_state}
+          {nil, _} ->
+            {:noreply, state}
+        end
+      end
 
-      #     # {:error, "Error parsing JSON!"} ->
-      #     #   Logger.warn("#{__MODULE__} failed to parse JSON. Scheduling work-loop to retry...")
-      #     #   schedule_work_loop(state)
+      # Background task crashed — {:DOWN, ref, :process, pid, reason}
+      def handle_info({:DOWN, ref, :process, _pid, reason}, %Memelex.TidBit{data: %Agent{} = ag} = state) do
+        tasks = Process.get(:background_tasks, %{})
+        case Map.pop(tasks, ref) do
+          {{:step_task, meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Process.put(:step_running_task, nil)
+            Logger.error("#{__MODULE__} step task crashed: #{inspect(reason)}")
+            handle_step_task_result({:error, {:task_crash, reason}}, meta, state)
 
-      #     #   # TODO need a mechanism for keeping track of retries here... if we dont get JSON after like 5 attempts give up
-      #     #   {:noreply, state}
+          {{:substep_task, meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Process.put(:step_running_task, nil)
+            Logger.error("#{__MODULE__} substep task crashed: #{inspect(reason)}")
+            handle_substep_task_result({:error, {:task_crash, reason}}, meta, state)
 
-      #     {:error, reason} ->
-      #       Logger.error("#{__MODULE__} failed to do work, #{reason}. Scheduling reboot...")
+          {{:chat_response, _msg}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Logger.warning("#{__MODULE__} background chat task failed: #{inspect(reason)}")
+            {:noreply, state}
 
-      #       schedule_reboot_attempt()
-      #       {:noreply, {:boot_failed, retries: 0}}
-      #   end
-      # end
+          {{:phase_task, task_meta}, remaining} ->
+            Process.put(:background_tasks, remaining)
+            Logger.warning("#{__MODULE__} background phase task #{task_meta.id} failed: #{inspect(reason)}")
+            completed = Process.get(:completed_background_tasks, [])
+            Process.put(:completed_background_tasks, completed ++ [%{
+              id: task_meta.id, phase: task_meta.phase, label: task_meta.label,
+              result: {:error, reason}, spawned_at: task_meta.spawned_at, completed_at: DateTime.utc_now()
+            }])
+            broadcast_background_task_event(ag, %{type: :failed, task_id: task_meta.id, phase: task_meta.phase, label: task_meta.label, reason: reason})
+            {:noreply, state}
+
+          {nil, _} ->
+            {:noreply, state}
+        end
+      end
+
+      defp handle_background_chat_result(result, %Memelex.TidBit{data: %Agent{} = agent} = state) do
+        response_text = case result do
+          {:ok, text} when is_binary(text) -> text
+          {:ok, text, _meta} -> text
+          text when is_binary(text) -> text
+          other -> inspect(other)
+        end
+
+        agent_msg = %{
+          "role" => "assistant",
+          "content" => response_text,
+          "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
+        }
+
+        new_agent = %{agent | chat_history: (agent.chat_history || []) ++ [agent_msg]}
+        new_state = %{state | data: new_agent}
+        broadcast_chat_message(new_agent, agent_msg)
+        save_state(new_agent)
+        {:noreply, new_state}
+      end
+
+      # Catch-all: handle late/orphaned port data from Claude CLI subprocess.
+      # When the agent's execute_step spawns a Port (via ClaudeCli backend), the
+      # port is owned by this GenServer. If any messages arrive after the
+      # collect_stream_output/collect_port_output receive loop has returned,
+      # they land here. Log and discard to prevent FunctionClauseError crashes.
+      def handle_info({port, {:data, _data}}, state) when is_port(port) do
+        Logger.debug("#{__MODULE__} ignoring late port data from #{inspect(port)}")
+        {:noreply, state}
+      end
+
+      def handle_info({port, {:exit_status, _status}}, state) when is_port(port) do
+        Logger.debug("#{__MODULE__} ignoring port exit status from #{inspect(port)}")
+        {:noreply, state}
+      end
+
+      # Forward :stop_stream to the running Task so the CLI port receive loop gets it
+      def handle_info(:stop_stream, %Memelex.TidBit{} = state) do
+        case Process.get(:step_running_task) do
+          %Task{pid: pid} -> send(pid, :stop_stream)
+          _ -> :ok
+        end
+        {:noreply, state}
+      end
+
+      def handle_info(msg, state) do
+        Logger.warning("#{__MODULE__} received unexpected message: #{inspect(msg, limit: 3, printable_limit: 200)}")
+        {:noreply, state}
+      end
 
       def run_boot_sequence do
         Logger.debug("#{__MODULE__} boot sequence running...")
@@ -713,6 +2779,7 @@ defmodule Memelex.Agents.Behaviour do
         case Memelex.My.Wiki.get(%{uuid: uuid()}) do
           {:ok, %Memelex.TidBit{} = agent_t} ->
             Logger.debug("#{__MODULE__} found Agent TidBit: #{inspect(agent_t.title)}")
+            agent_t = apply_default_config(agent_t)
             {updated_agent_t, _log_tidbit} = find_or_create_log_tidbit(agent_t)
             {:ok, updated_agent_t}
 
@@ -726,145 +2793,36 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{state: %{"processing_queue" => ["await_user_response" | _rest]}}
-      #       } = state
-      #     ) do
-      #   # IO.puts("Nothing we can do until we get a response from the user...")
+      # Deep-merge default_config into agent config (defaults don't overwrite existing values)
+      defp apply_default_config(%Memelex.TidBit{data: %Agent{config: config} = agent} = t) do
+        defaults = default_config()
+        if defaults == %{} do
+          t
+        else
+          current = config || %{}
+          merged = deep_merge_defaults(defaults, current)
+          if merged != current do
+            Logger.info("#{__MODULE__} applying default config: #{inspect(Map.keys(defaults))}")
+            case Memelex.My.Wiki.modify(t, %{agent_config: merged}) do
+              {:ok, new_t} -> new_t
+              _ -> t
+            end
+          else
+            t
+          end
+        end
+      end
 
-      #   {:ok, state}
-      # end
+      # Merge defaults into existing — existing values always win.
+      # For nested maps (like "llm_models"), merge at the inner level.
+      defp deep_merge_defaults(defaults, existing) do
+        Map.merge(defaults, existing, fn
+          _k, default_v, existing_v when is_map(default_v) and is_map(existing_v) ->
+            Map.merge(default_v, existing_v)
+          _k, _default_v, existing_v -> existing_v
+        end)
+      end
 
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "processing_queue" => ["jsonize_llm_response" | rest]
-      #           }
-      #         }
-      #       } = state
-      #     ) do
-      #   case jsonize_llm_response(state.data) do
-      #     {:ok, %Agent{} = new_data} ->
-      #       new_state = %{state | data: new_data}
-      #       {:ok, new_state}
-
-      #     {:error, reason} ->
-      #       new_state =
-      #         state
-      #         # retry the JSONize_response instruction
-      #         |> set_processing_queue([{"jsonize_llm_response", retry_num: 1}] ++ rest)
-
-      #       {:ok, new_state}
-      #   end
-      # end
-
-      # @max_jsonize_retries 3
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "processing_queue" => [{"jsonize_llm_response", retry_num: n} | rest]
-      #           }
-      #         }
-      #       } = state
-      #     )
-      #     when n <= @max_jsonize_retries do
-      #   case jsonize_llm_response(state.data) do
-      #     {:ok, %Agent{} = new_data} ->
-      #       new_state = %{state | data: new_data}
-      #       {:ok, new_state}
-
-      #     {:error, reason} ->
-      #       new_state =
-      #         state
-      #         # retry the JSONize_response instruction
-      #         |> set_processing_queue([{"JSONize_response", retry_num: n + 1}] ++ rest)
-
-      #       {:ok, new_state}
-      #   end
-      # end
-
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "processing_queue" => [{"jsonize_llm_response", retry_num: n} | rest]
-      #           }
-      #         }
-      #       } = state
-      #     )
-      #     when n > @max_jsonize_retries do
-      #   # TODO record this in the actual log of the Agent state
-      #   Logger.error("Failed to JSONize response after #{@max_jsonize_retries} attempts!")
-
-      #   new_state =
-      #     state
-      #     # give up, need to get the user involved...
-      #     |> set_processing_queue(["await_user_response"] ++ rest)
-
-      #   {:ok, new_state}
-      # end
-
-      # # If we send the msg `Ack` then remove the "await_user_response" task from the processing queue
-      # def handle_chat_msg(
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{
-      #             "processing_queue" => ["await_user_response" | rest]
-      #           }
-      #         }
-      #       } = state,
-      #       "Ack"
-      #     ) do
-      #   IO.puts("Acking msg... continuing processing...")
-
-      #   new_state = state |> set_processing_queue(rest)
-
-      #   {:ok, new_state}
-      # end
-
-      # def handle_chat_msg(
-      #       %Memelex.TidBit{
-      #         data: %Agent{
-      #           state: %{"processing_queue" => ["await_user_response" | rest]}
-      #         }
-      #       } = state,
-      #       message
-      #     )
-      #     when is_binary(message) do
-      #   # Put the new User message in the conversation & trigger the LLM to run
-      #   new_state =
-      #     state
-      #     |> add_chat_message(%{"role" => "user", "content" => message})
-      #     |> set_processing_queue(["run_llm_analysis"] ++ rest)
-
-      #   {:ok, new_state}
-      # end
-
-      # def handle_chat_msg(
-      #       %Memelex.TidBit{data: %Agent{}} = state,
-      #       message
-      #     )
-      #     when is_binary(message) do
-      #   # Put the new User message in the conversation & trigger the LLM to run
-      #   new_state =
-      #     state
-      #     |> add_chat_message(%{"role" => "user", "content" => message})
-
-      #   {:ok, new_state}
-      # end
-
-      # def nudge do
-      #   GenServer.cast(__MODULE__, :nudge)
-      # end
-
-      # Injected functions or defaults can go here.
-      # For example, a default implementation for terminate:
-      # def terminate(_reason, _state), do: :ok
-
-      # TODO this updates the memex but it doesnt cause a refresh of the agent! The agent will still have the old state until we restart the memex if we dont fix this!!
       def save_state(%Memelex.TidBit{data: %Agent{} = agent_data} = tidbit) do
         Memelex.My.Wiki.update(tidbit, %{data: agent_data})
       end
@@ -873,13 +2831,6 @@ defmodule Memelex.Agents.Behaviour do
         # t = tidbit()
         # new_data = %{t.data | state: state}
         Memelex.My.Wiki.update(tidbit(), %{data: new_state})
-      end
-
-      # TODO this updates the memex but it doesnt cause a refresh of the agent! The agent will still have the old state until we restart the memex if we dont fix this!!
-      def save_agent_state(agent_state) when is_map(agent_state) do
-        t = tidbit()
-        new_data = %{t.data | state: agent_state}
-        Memelex.My.Wiki.update(tidbit(), %{data: new_data})
       end
 
       @agent_logs_directory "/logs/agents"
@@ -953,263 +2904,7 @@ defmodule Memelex.Agents.Behaviour do
         # add_logfile_tidbit_to_meta(agent_t, log_t)
       end
 
-      # OpenAI.chat_completion(
-      #       model: "o1-preview",
-      #       messages: [
-      #         # %{"role" => "system", "content" => agent.state["sys_prompt"]},
-      #         %{"role" => "system", "content" => PromptLib.sys_prompt(:auto_ceo)},
-      #         # %{role: "system", content: "Your task today is to provide a \"Sit-Rep\" or Situation-Report based on the current state of the Autonomous agent. You need to highlight what's important, where we're at & what should happen next."},
-      #         %{"role" => "system", "content" => PromptLib.instruction_prompt(:jsonize_text)},
-      #         # %{role: "user", content: "Please provide a sit-rep based on this state:\n\n#{inspect(agent.state)}"}
-      #         %{"role" => "user", "content" => PromptLib.user_prompt(:jsonize_text, text)}
-      #       ]
-      #     )
 
-
-      # def compile_sit_rep(%Agent{state: agent_state} = agent) do
-      #   sit_rep = do_run_llm_analysis(:compile_sit_rep, agent)
-      #   {:ok, sit_rep}
-      # end
-
-      # def jsonize_llm_response(
-      #       %Agent{
-      #         config: %{"llm_engine" => ["open_ai", "gpt4"]},
-      #         state: %{"working_memory" => %{"last_llm_response" => text}}
-      #       } = agent
-      #     )
-      #     when is_binary(text) do
-      #   {:ok, %{choices: [%{"message" => %{"content" => response}}]}} =
-      #     OpenAI.chat_completion(
-      #       model: "gpt-4",
-      #       messages: [
-      #         # %{"role" => "system", "content" => agent.state["sys_prompt"]},
-      #         %{"role" => "system", "content" => PromptLib.sys_prompt(:auto_ceo)},
-      #         # %{role: "system", content: "Your task today is to provide a \"Sit-Rep\" or Situation-Report based on the current state of the Autonomous agent. You need to highlight what's important, where we're at & what should happen next."},
-      #         %{"role" => "system", "content" => PromptLib.instruction_prompt(:jsonize_text)},
-      #         # %{role: "user", content: "Please provide a sit-rep based on this state:\n\n#{inspect(agent.state)}"}
-      #         %{"role" => "user", "content" => PromptLib.user_prompt(:jsonize_text, text)}
-      #       ]
-      #     )
-
-      #   case Jason.decode(response) do
-      #     {:ok, jsonified_response} ->
-      #       new_agent =
-      #         agent
-      #         |> do_merge_agent_state(%{
-      #           "jsonified_response" => jsonified_response
-      #         })
-
-      #       {:ok, new_agent}
-
-      #     {:error, reason} ->
-      #       {:error, reason}
-      #   end
-      # end
-
-
-#   def do_put_agent_state(
-#     %Memelex.TidBit{data: %Agent{} = agent} = state,
-#     new_state
-#   ) do
-# new_agent = %{agent | state: new_state}
-# %{state | data: new_agent}
-# end
-
-# def do_merge_agent_state(
-#       %Memelex.TidBit{data: %Agent{state: agent_state} = agent} = state,
-#       map
-#     ) do
-#   new_agent_state = Map.merge(agent_state, map)
-#   new_agent = %{agent | state: new_agent_state}
-#   %{state | data: new_agent}
-# end
-
-# def do_merge_agent_state(
-#     %Agent{state: agent_state} = agent,
-#     map
-#   ) do
-# new_working_memory = Map.merge(agent_state["working_memory"], map)
-# new_agent_state = Map.put(agent_state, "working_memory", new_working_memory)
-# %{agent | state: new_agent_state}
-# end
-
-# # over-write the current agent config with a new config
-# def do_put_agent_config(
-#     %Memelex.TidBit{data: %Agent{} = agent} = state,
-#     new_config
-#   ) do
-# new_agent = %{agent | config: new_config}
-# %{state | data: new_agent}
-# end
-
-# # over-write the current agent working-memory
-# def do_put_working_memory(
-#     %Memelex.TidBit{data: %Agent{state: agent_state} = agent} = state,
-#     new_working_memory
-#   ) do
-# new_agent_state = Map.put(agent_state, "working_memory", new_working_memory)
-# new_agent = %{agent | state: new_agent_state}
-# new_state = %{state | data: new_agent}
-
-# new_state
-# end
-
-# def do_put_processing_queue(
-#       %Memelex.TidBit{data: %Agent{state: agent_state} = agent} = state,
-#       new_processing_queue
-#     )
-#     when is_list(new_processing_queue) do
-#   new_agent_state = Map.put(agent_state, "processing_queue", new_processing_queue)
-#   new_agent = %{agent | state: new_agent_state}
-#   new_state = %{state | data: new_agent}
-
-#   new_state
-# end
-
-# def do_merge_working_memory(
-#     %Memelex.TidBit{data: %Agent{state: agent_state} = agent} = state,
-#     new_working_memory
-#   )
-#   when is_map(new_working_memory) do
-# case Map.get(agent_state, "working_memory") do
-#   nil ->
-#     new_agent_state = Map.put(agent_state, "working_memory", new_working_memory)
-#     new_agent = %{agent | state: new_agent_state}
-#     new_state = %{state | data: new_agent}
-
-#     new_state
-
-#   current_working_memory when is_map(current_working_memory) ->
-#     new_agent_state = Map.merge(current_working_memory, new_working_memory)
-#     new_agent = %{agent | state: new_agent_state}
-#     new_state = %{state | data: new_agent}
-
-#     new_state
-# end
-# end
-
-
-
-
-  # # Over-write whatever is in the current processing-queue with a new queue.
-  # # TODO set up multiple processing queues, maybe one for each focus?
-  # def set_processing_queue(
-  #       %Memelex.TidBit{
-  #         data: %Agent{state: agent_state} = agent
-  #       } = state,
-  #       new_queue
-  #     )
-  #     when is_list(new_queue) do
-  #   new_agent_state = Map.put(agent_state, "processing_queue", new_queue)
-  #   new_agent = %{agent | state: new_agent_state}
-  #   new_state = %{state | data: new_agent}
-
-  #   new_state
-  # end
-
-  # # appends a new User chat message to the chat history
-  # def add_chat_message(state, message) when is_binary(message) do
-  #   add_chat_message(state, %{"role" => "user", "content" => message})
-  # end
-
-  # def add_chat_message(
-  #       %Memelex.TidBit{
-  #         data: %Agent{state: %{"chat_history" => chat_history} = agent_state} = agent
-  #       } = state,
-  #       %{"role" => _r, "content" => _content} = new_msg
-  #     )
-  #     when is_list(chat_history) do
-  #   # new_msg_map = %{"role" => "user", "content" => new_msg}
-  #   new_chat_history = chat_history ++ [new_msg]
-  #   new_agent_state = Map.put(agent_state, "chat_history", new_chat_history)
-  #   new_agent = %{agent | state: new_agent_state}
-  #   new_state = %{state | data: new_agent}
-
-  #   new_state
-  # end
-
-  # def add_chat_message(state, %{"role" => "user", "content" => content}) do
-  #   add_chat_message(state, content)
-  # end
-
-  # # puts the task "await_user_response" on the top of the processing queue,
-  # # so that the next time the agent is run, it will wait for the user to respond
-  # def await_user_response(
-  #       %Memelex.TidBit{
-  #         data:
-  #           %Agent{
-  #             state: %{"processing_queue" => processing_queue} = agent_state
-  #           } = agent
-  #       } = state
-  #     ) do
-  #   new_processing_queue = ["await_user_response"] ++ processing_queue
-  #   new_agent_state = Map.put(agent_state, "processing_queue", new_processing_queue)
-  #   new_agent = %{agent | state: new_agent_state}
-  #   new_state = %{state | data: new_agent}
-
-  #   new_state
-  # end
-
-  # def run_llm_analysis(
-  #       %Memelex.TidBit{
-  #         data: %Agent{state: %{"chat_history" => chat_history} = agent_state}
-  #       } = state
-  #     )
-  #     when is_list(chat_history) do
-  #   # TODO lol don't do it this way obviously
-  #   {:ok, response_1} = query_open_ai(state)
-  #   {:ok, response_2} = query_open_ai(state)
-  #   {:ok, response_3} = query_open_ai(state)
-
-  #   responses = [response_1, response_2, response_3]
-
-  #   {:ok, summarized_response} = do_summarize_responses(state, responses)
-
-  #   new_working_memory =
-  #     Map.merge(agent_state["working_memory"], %{
-  #       "last_llm_response" => summarized_response
-  #     })
-
-  #   new_chat_history =
-  #     agent_state["chat_history"] ++ [%{"role" => "assistant", "content" => summarized_response}]
-
-  #   new_agent_state =
-  #     agent_state
-  #     |> Map.put("working_memory", new_working_memory)
-  #     |> Map.put("chat_history", new_chat_history)
-
-  #   new_agent = state.data |> Map.put(:state, new_agent_state)
-  #   _new_state = %{state | data: new_agent}
-  # end
-
-
-
-
-
-
-  # def query_open_ai(%{
-  #       "sys_prompt" => sys_prompt,
-  #       "instruction_prompt" => instruction_prompt,
-  #       "messages" => messages
-  #     })
-  #     when is_list(messages) do
-#     def query_open_ai(
-#       %Memelex.TidBit{
-#         data: %Agent{
-#           config: %{"llm_engine" => ["open_ai", "gpt4"]},
-#           state: %{"chat_history" => chat_history}
-#         }
-#       } = state
-#     )
-#     when is_list(chat_history) do
-#   {:ok, %{choices: [%{"message" => %{"content" => llm_response}}]}} =
-#     OpenAI.chat_completion(
-#       model: "gpt-4",
-#       messages: chat_history
-#     )
-
-#   {:ok, llm_response}
-# end
 
 def tag(%{name: name}) do
   String.downcase(name)
@@ -1224,185 +2919,21 @@ def schedule_reboot_attempt do
   schedule_reboot_attempt(@five_seconds)
 end
 
-@default_work_loop_period :timer.seconds(3)
 def schedule_reboot_attempt(timer) do
   Process.send_after(self(), :reboot, timer)
 end
 
-# def schedule_work_loop(%Memelex.TidBit{status: :active}) do
-#   # we can optionally declare `@loop_timer` in the using module
-#   # Process.send_after(self(), :work, @default_work_loop_period)
-# end
-
 def schedule_work_loop(_agent_t) do
-  Process.send_after(self(), :work, :timer.seconds(3))
+  delay = case get_agent_speed() do
+    :run -> 500
+    _ -> :timer.seconds(3)
+  end
+  Process.send_after(self(), :work, delay)
 end
-
-# def schedule_work_loop(_state) do
-#   Logger.debug("#{__MODULE__} does not have `:active` status, not scheduling work loop.")
-#   nil
-# end
 
 def add_logfile_tidbit_to_meta(%Memelex.TidBit{} = agent_t, log_t) do
   Memelex.My.Wiki.update(agent_t, {:add_meta, %{"logfile_uuid" => log_t.uuid}})
 end
-
-
-# defp do_run_llm_analysis(
-#   :compile_sit_rep,
-#   %Agent{config: %{"llm_engine" => ["open_ai", "gpt4"]}} = agent
-# ) do
-# sys_prompt = agent.state["sys_prompt"]
-# instruction_prompt = PromptLib.instruction_prompt(:compile_sit_rep, agent)
-# user_prompt = PromptLib.user_prompt(:compile_sit_rep, agent)
-
-# {:ok, %{choices: [%{"message" => %{"content" => response}}]}} =
-# OpenAI.chat_completion(
-#  model: "gpt-4",
-#  messages: [
-#    %{"role" => "system", "content" => sys_prompt},
-#    %{"role" => "system", "content" => instruction_prompt},
-#    %{"role" => "user", "content" => user_prompt}
-#  ]
-# )
-
-# response
-# end
-
-  # TODO move this into prompt lib...
-  def do_summarize_responses(state, responses) do
-    summarizer_instruction_prompt = """
-    Right now I need you to read, compare, analyze, contrast, summarize (thoroughly, taking all possible ideas, concepts & pieces of information into account) and whatever else you think is necessary,
-    and then synthesize the following responses into a single, coherent, concise, accurate, and complete summary.
-
-    The idea is that by querying the LLM multiple times & then once more to summarize etc, then we will get a better result.
-
-    Don't reply like a summarizer though - I just want you take into account all the previous responses, and turn them into a single, coherent, concise, accurate, and complete answer to the original query.
-    """
-
-    summarizer_user_prompt = """
-    Please provide your summary to the following previous LLM responses.
-
-    ```
-    === previous LLM prompt ===
-    #{inspect(state.data.state["instruction_prompt"])}
-    ```
-
-    The responses were:
-
-    ```
-    #{Enum.map(responses, &("=== previous LLM response ===" <> &1))}
-    ```
-    """
-
-    {:ok, %{choices: [%{"message" => %{"content" => llm_response}}]}} =
-      OpenAI.chat_completion(
-        model: "gpt-4",
-        messages: [
-          # %{role: "system", content: state.data.state["sys_prompt"]},
-          %{role: "system", content: summarizer_instruction_prompt},
-          %{role: "user", content: summarizer_user_prompt}
-        ]
-      )
-
-    {:ok, llm_response}
-  end
-
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{state: %{"processing_queue" => []}}
-      #       } = state
-      #     ) do
-      #   # Switch focus here? Since we're out of engineering tasks?
-      #   # TODO eventually we could have users respond to specific threads & continue others while we wait
-
-      #   # IO.puts("#{__MODULE__} doing work... (engineering focus, no tasks)")
-      #   IO.puts("Nothing to do!!")
-
-      #   # new_state =
-      #   #   state
-      #   #   |> set_processing_queue(["brainstorm_tasks"])
-
-      #   # {:ok, new_state}
-      #   {:ok, state}
-      # end
-
-      # def do_work(
-      #       %Memelex.TidBit{
-      #         data: %Agent{state: %{"processing_queue" => ["run_llm_analysis" | rest]}}
-      #       } = state
-      #     ) do
-      #   IO.puts("#{__MODULE__} doing work... (running LLM analysis)")
-
-      #   new_state =
-      #     state
-      #     |> run_llm_analysis()
-      #     |> set_processing_queue(rest)
-
-      #   # TODO eventually we could have users respond to specific threads & continue others while we wait
-
-      #   {:ok, new_state}
-      # end
-
-      #   @doc """
-      #   Writes or continues the novel based on a provided prompt.
-      #   """
-      #   def write_request(agent, prompt) do
-      #     GenServer.call(agent, {:write_request, prompt})
-      #   end
-
-      #   @doc """
-      #   Continues a writing session with a specific session_id.
-      #   """
-      #   def continue_session(agent, session_id) do
-      #     GenServer.call(agent, {:continue_session, session_id})
-      #   end
-
-      #   @doc """
-      #   Updates the character details in the novel's state.
-      #   """
-      #   def update_character(agent, character_data) do
-      #     GenServer.cast(agent, {:update_character, character_data})
-      #   end
-
-      #   @doc """
-      #   Updates the plot details in the novel's state.
-      #   """
-      #   def update_plot(agent, plot_details) do
-      #     GenServer.cast(agent, {:update_plot, plot_details})
-      #   end
-      # end
-
-      # # Require the implementing module to provide the specific callbacks
-      # @impl true
-      # def handle_write_request(state, prompt),
-      #   do: raise("handle_write_request/2 must be implemented")
-
-      # @impl true
-      # def handle_continue_session(state, session_id),
-      #   do: raise("handle_continue_session/2 must be implemented")
-
-      # @impl true
-      # def handle_update_character(state, character_data),
-      #   do: raise("handle_update_character/2 must be implemented")
-
-      # @impl true
-      # def handle_update_plot(state, plot_details),
-      #   do: raise("handle_update_plot/2 must be implemented")
-
-      # def handle_instruction(state, unknown_instruction) do
-      #   Logger.error("Recv'd unknown instruction: #{inspect(unknown_instruction)}")
-      #   {:ok, state}
-      # end
-
-      # def do_work(state) do
-      #   IO.puts("#{__MODULE__} fucked up!!")
-
-      #   IO.inspect(state)
-      #   {:ok, state}
-      # end
-
-
 
     end
   end

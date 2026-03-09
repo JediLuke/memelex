@@ -21,6 +21,10 @@ defmodule Memelex.Utils.ToolBag do
     memex_directory() <> "/text_snippets"
   end
 
+  def images_directory do
+    memex_directory() <> "/images"
+  end
+
   # TODO we should check if we're within Flamelex here, and if we are (and based on certain configs) we should just *fire off an event* and expect Flamelex to handle it
   def open_external_textfile(filepath) when is_bitstring(filepath) do
     raise "figure this out"

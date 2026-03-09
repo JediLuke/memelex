@@ -1,18 +1,17 @@
-
-
 v = Mix.Project.config[:version]
 IO.inspect v, label: "\n\nVersion under test"
 
 env = Application.get_env(:memelex, :environment)
 
-if env.memex_directory != "/home/pi/memex/_test" do
-  raise "invalid test Memex!!"
+# Ensure we're using the test memex directory
+unless String.contains?(env.memex_directory, "test") do
+  raise "Invalid test Memex directory: #{env.memex_directory}. Must contain 'test' in path."
 end
 
 # pre-test setup
-IO.puts "re-creating test Memex environment..."
-System.cmd("rm", ["-rf", env[:memex_directory]])
-System.cmd("mkdir", [env[:memex_directory]])
+IO.puts "re-creating test Memex environment at #{env.memex_directory}..."
+File.rm_rf!(env.memex_directory)
+File.mkdir_p!(env.memex_directory)
 
 # The default Elixir behaviour is to start the application
 # before running all tests. In this case, we need to create
@@ -23,10 +22,6 @@ System.cmd("mkdir", [env[:memex_directory]])
 
 Application.ensure_all_started(:memelex)
 
-#IDEA: use excluse: :test, include: first_pass or something
-ExUnit.start() #TODO here we should pass in flags, only run the "clean memex" tests, then next time, we can set up another environment, run those ones... 
+ExUnit.start()
 
-#TODO so what we need now, is to shut down the memex, & reboot it, to test that all works...
-
-# test cleanup
-System.cmd("echo", ["Tests complete."])
+IO.puts "Tests complete."

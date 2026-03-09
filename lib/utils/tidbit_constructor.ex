@@ -102,7 +102,13 @@ defmodule Memelex.Utils.TidBits.ConstructorLogic do
     |> validate_type!()
   end
 
-  @valid_external_types ["textfile", "audio/mpeg"]
+  def validate_type!(%{type: {:external, :image}} = params) do
+    params
+    |> Map.merge(%{type: ["external", "image/jpeg"]})
+    |> validate_type!()
+  end
+
+  @valid_external_types ["textfile", "audio/mpeg", "image/jpeg"]
   def validate_type!(%{type: ["external", external_type]} = params)
       when external_type in @valid_external_types do
     params |> Map.merge(%{type: ["external", external_type]})

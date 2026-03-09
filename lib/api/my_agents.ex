@@ -1,5 +1,6 @@
 defmodule Memelex.My.Agents do
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
+  alias Memelex.Agents.Supervisor, as: AgentSupervisor
 
   def show do
     Memelex.Fluxus.event(:show_agents)
@@ -40,7 +41,7 @@ defmodule Memelex.My.Agents do
     case ensure_agent_module_loaded(agent_mod, agent_data) do
       {:ok, ^agent_mod} ->
         # Module loaded, now try to start the agent
-        case Quicksilver.Agents.Manager.start_agent(agent_mod, args) do
+        case AgentSupervisor.start_agent(agent_mod, args) do
           {:ok, pid} ->
             Logger.info("Agent #{agent_data.name} started successfully (pid: #{inspect(pid)})")
             # Ask the agent to activate itself - it will update its internal state and save to memex
@@ -199,6 +200,93 @@ defmodule Memelex.My.Agents do
 
   def list do
     all() |> Enum.map(& &1.title)
+  end
+
+  @doc """
+  Find an agent by name (case-insensitive).
+  """
+  def find(name) when is_binary(name) do
+    name_down = String.downcase(name)
+    all()
+    |> Enum.find(fn %{data: %Agent{} = agent} ->
+      String.downcase(agent.name) == name_down or
+        get_in(agent.config, ["tag"]) == name_down
+    end)
+  end
+
+  @doc """
+  Stop an agent (keep process running but disable autonomous execution).
+  Agent can still be nudged manually.
+  """
+  def stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = tidbit) do
+    case Process.whereis(agent_mod) do
+      nil ->
+        {:error, :not_running}
+      _pid ->
+        GenServer.call(agent_mod, :stop)
+    end
+  end
+
+  @doc """
+  Run an agent (enable autonomous execution — sets all phases to :auto).
+  """
+  def run(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = tidbit) do
+    case Process.whereis(agent_mod) do
+      nil ->
+        {:error, :not_running}
+      _pid ->
+        GenServer.call(agent_mod, :run)
+    end
+  end
+
+  @doc """
+  Set per-phase run policy for an agent.
+
+  Policy is a map like:
+    %{perceive: :auto, plan: :auto, act: :await_approval, adapt: :auto}
+  """
+  def set_run_policy(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit, policy) when is_map(policy) do
+    case Process.whereis(agent_mod) do
+      nil ->
+        {:error, :not_running}
+      _pid ->
+        GenServer.call(agent_mod, {:set_run_policy, policy})
+    end
+  end
+
+  @doc """
+  Set the LLM backend for a specific phase of an agent.
+
+  Phase is one of :perceive, :plan, :act, :adapt.
+  Backend is an atom like :claude_cli, :llama_cpp, :openai, :anthropic.
+  """
+  def set_llm_backend(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}, phase, backend) do
+    case Process.whereis(agent_mod) do
+      nil -> {:error, :not_running}
+      _pid -> GenServer.call(agent_mod, {:set_llm_backend, phase, backend})
+    end
+  end
+
+  @doc """
+  Nudge an agent through one step of the PPAA loop.
+  Only works when agent is in :stopped state.
+  Accepts a TidBit struct or a string name/tag to look up.
+  """
+  def nudge(name) when is_binary(name) do
+    case find(name) do
+      nil -> {:error, :not_found}
+      tidbit -> nudge(tidbit)
+    end
+  end
+
+  def nudge(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
+    case Process.whereis(agent_mod) do
+      nil ->
+        {:error, :not_running}
+      _pid ->
+        GenServer.cast(agent_mod, :nudge)
+        :ok
+    end
   end
 
   def delete(%Memelex.TidBit{} = tidbit) do

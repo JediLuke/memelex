@@ -171,16 +171,9 @@ defmodule Memelex.Utils.WikiManagement do
     true
   end
 
-  # here we are assuming if we havent defined a cleanup then it doesn't have any external files to clean up,
-  # but it would be better to crash ehre and make us declare it one way or the other...
+  # No external files to clean up for plain tidbits (text, knowledge, etc.)
   def has_external_files_to_cleanup?(_tidbit) do
-    IO.puts(
-      "WARNING - has_external_files_to_cleanup? called on a tidbit and we dont have an explicit match whether or not there's exernal files to clean up!"
-    )
-
-    # false
-
-    raise "has_external_files_to_cleanup? called on a tidbit and we dont have an explicit match whether or not there's exernal files to clean up!"
+    false
   end
 
   def cleanup_external_files(

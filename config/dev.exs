@@ -1,6 +1,5 @@
 import Config
 
-
 # # e.g. `/home/luke/.memex`
 # memex_dotfile = System.user_home!() <> "/.memex"
 
@@ -31,9 +30,26 @@ import Config
 # end
 
 config :memelex,
-  active?: false,
-  # environment: %{
-  #   name: @memex,
-  #   memex_directory: "/Users/luke/memex/#{@memex}_copy",
-  #   backups_directory: "/Users/luke/memex/backups/#{@memex}_copy"
-  # }
+  active?: true
+
+# Quicksilver LLM backend config
+config :quicksilver, Quicksilver.LlmEngine.Backends.LlamaCpp,
+  server_path: "/home/luke/workbench/tools/llama.cpp/build/bin/llama-server",
+  model_path: "/home/luke/workbench/models/",
+  model_file: "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+  port: 8080,
+  threads: 16,
+  ctx_size: 8192,
+  gpu_layers: 99,
+  auto_start: true
+
+# optional, useful if you want to do local integration tests using Bypass or similar
+# (https://github.com/PSPDFKit-labs/bypass), do not use it for production code,
+# but only in your test config!
+# api_url: "http://localhost/"
+
+# environment: %{
+#   name: @memex,
+#   memex_directory: "/Users/luke/memex/#{@memex}_copy",
+#   backups_directory: "/Users/luke/memex/backups/#{@memex}_copy"
+# }

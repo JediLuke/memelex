@@ -32,9 +32,12 @@ defmodule Memelex.EventListener do
 
   # we may not want to react to all events, especially ones which may be primarily
   # there to send up to Flamelex when running embedded within that application
+  # Events that are passed up to a parent app (Merlinex/Flamelex) rather than handled here
   @ignored_events [
     :loaded_memex,
     :open_tidbit,
+    :open_text_snippet,
+    :open_in_editor,
     :tidbit_saved,
     :reloaded_my_modz,
     :show_todos,
@@ -53,10 +56,10 @@ defmodule Memelex.EventListener do
     :ignore
   end
 
-  def do_process({:open_text_snippet, %{data: %{"file_path" => file_path}}}) do
-    # raise "here we should open it in sublime or gedit"
-    Memelex.Utils.ToolBag.open_gedit(file_path)
-  end
+  # def do_process({:open_text_snippet, %{data: %{"file_path" => file_path}}}) do
+  #   # raise "here we should open it in sublime or gedit"
+  #   Memelex.Utils.ToolBag.open_gedit(file_path)
+  # end
 
   # def do_process(:show_agents) do
   #   IO.puts("got the event in Memelex, but skip it, it's a Flemelx event")

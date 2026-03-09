@@ -15,104 +15,115 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
   - `state`: The current state of the Agent.
   """
 
-  @type status :: :active | :inactive | :error | :paused
+  @type status :: :active | :inactive
+
+  @type run_policy_value :: :auto | :await_approval
 
   # need to be able to captyure agents which are GenServers, and those which are powered by LLMs,
   # and for those types what the prompt is etc...
 
-  @type loop_phase :: :perceive | :plan | :act | :adapt
+  @type loop_phase :: :perceive | :plan | :act | :adapt | :calibrate
 
   @type t :: %__MODULE__{
           name: String.t(),
           status: status(),
-          # last_activity: DateTime.t(),
+          run_policy: %{perceive: run_policy_value(), plan: run_policy_value(), act: run_policy_value(), adapt: run_policy_value(), calibrate: run_policy_value()},
           config: map(),
-          # boot_seq: list(any()) | nil,
-          # cache: list(any()) | nil,
-          # log_tidbit_uuid: String.t(),
-          # run_queue: [],
-          # state: map(),
           loop_phase: loop_phase(),
           percepts: [],
           plans: [],
           results: [],
           evaluation: [],
-          history: list(map())
+          history: list(map()),
+          chat_history: list(map()),
+          chat_read_index: non_neg_integer()
         }
 
   use StructAccess
   require Logger
 
+  @default_run_policy %{perceive: :await_approval, plan: :await_approval, act: :await_approval, adapt: :await_approval, calibrate: :auto}
+  @all_auto_policy %{perceive: :auto, plan: :auto, act: :auto, adapt: :auto, calibrate: :auto}
+
+  def default_run_policy, do: @default_run_policy
+  def all_auto_policy, do: @all_auto_policy
+
   defstruct [
     :name,
     :status,
-    # :last_activity,
     :config,
-    # :boot_seq,
-    # :cache,
-    # :log_tidbit_uuid,
-    # :run_queue,
-    # :state,
     :loop_phase,
     :percepts,
     :plans,
     :results,
     :evaluation,
-    history: []
+    run_policy: %{perceive: :await_approval, plan: :await_approval, act: :await_approval, adapt: :await_approval, calibrate: :auto},
+    history: [],
+    chat_history: [],
+    chat_read_index: 0
   ]
 
   # NOTE this has to go *after* we've defined the struct
   use Memelex.Utils.JsonEncodable
 
   def new(%{"name" => name} = args) when is_binary(name) do
-    # name = to_camel_case(name)
+    {status, default_policy} = case args["status"] do
+      nil -> {:inactive, @default_run_policy}
+      "inactive" -> {:inactive, @default_run_policy}
+      "stopped" -> {:active, @default_run_policy}
+      "running" -> {:active, @all_auto_policy}
+      "error" -> {:inactive, @default_run_policy}
+      # Legacy mappings
+      "active" -> {:active, @default_run_policy}
+      "paused" -> {:active, @default_run_policy}
+      "manual" -> {:active, @default_run_policy}
+    end
 
-    status = case args["status"] do
-      nil ->
-        :inactive
-      "active" ->
-        :active
-      "inactive" ->
-        :inactive
-      "paused" ->
-        :paused
-      "error" ->
-        :error
-      "manual" ->
-        Logger.warn "Manual status sdetected"
-        :inactive
-      # s when is_atom(s) ->
-      #   s
+    run_policy = case args["run_policy"] do
+      %{} = rp -> parse_run_policy(rp)
+      _ -> default_policy
     end
 
     loop_phase = case args["loop_phase"] do
-      nil ->
-        :perceive
-      "perceive" ->
-        :perceive
-      "plan" ->
-        :plan
-      "act" ->
-        :act
-      "adapt" ->
-        :adapt
+      nil -> :perceive
+      "perceive" -> :perceive
+      "plan" -> :plan
+      "act" -> :act
+      "adapt" -> :adapt
+      "calibrate" -> :calibrate
     end
 
     %__MODULE__{
       name: name,
       status: status,
+      run_policy: run_policy,
       loop_phase: loop_phase,
-      # last_activity: DateTime.utc_now(),
       config: agent_config(args),
-      # boot_seq: Map.get(args, "boot_seq") || nil,
-      # state: Map.get(args, "state") || %{}
       percepts: args["percepts"] || [],
       plans: args["plans"] || [],
       results: args["results"] || [],
       evaluation: args["evaluation"] || [],
       history: args["history"] || [],
+      chat_history: args["chat_history"] || [],
+      chat_read_index: args["chat_read_index"] || 0,
     }
   end
+
+  defp parse_run_policy(map) when is_map(map) do
+    %{
+      perceive: parse_policy_value(map["perceive"] || map[:perceive]),
+      plan: parse_policy_value(map["plan"] || map[:plan]),
+      act: parse_policy_value(map["act"] || map[:act]),
+      adapt: parse_policy_value(map["adapt"] || map[:adapt]),
+      calibrate: parse_policy_value(map["calibrate"] || map[:calibrate] || :auto)
+    }
+  end
+
+  defp parse_policy_value(:auto), do: :auto
+  defp parse_policy_value("auto"), do: :auto
+  defp parse_policy_value(:await_approval), do: :await_approval
+  defp parse_policy_value("await_approval"), do: :await_approval
+  defp parse_policy_value(_), do: :await_approval
 
   defp agent_config(args) do
     case Map.get(args, "config") do
@@ -133,8 +144,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           {String.to_atom(mod), String.to_atom(fun), args}
         )
 
-        # config_without_mfa when is_map(config_without_mfa) ->
-        #   config_without_mfa
+      config_without_mfa when is_map(config_without_mfa) ->
+        config_without_mfa
     end
   end
 
