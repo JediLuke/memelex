@@ -58,7 +58,11 @@ defmodule Memelex.AgentHandler do
   end
 
   def handle_info(:boot_agents, state) do
-    :ok = boot_agents()
+    case boot_agents() do
+      :ok -> :ok
+      {:error, reason} ->
+        Logger.warning("#{__MODULE__} failed to boot agents: #{inspect(reason)}")
+    end
     {:noreply, state}
   end
 
@@ -79,11 +83,21 @@ defmodule Memelex.AgentHandler do
     # make sure Agent processes are booted under the AgentHandler,
     # and the process which calls this function will be the one
     # which starts all these agents linked to it
-    memex_env = Memelex.Environment.get_environment()
+    try do
+      memex_env = Memelex.Environment.get_environment()
 
-    with :ok <- boot_system_agents(),
-         :ok <- boot_custom_agents(memex_env) do
-      :ok
+      with :ok <- boot_system_agents(),
+           :ok <- boot_custom_agents(memex_env) do
+        :ok
+      end
+    rescue
+      e ->
+        Logger.error("#{__MODULE__} error during boot_agents: #{inspect(e)}")
+        {:error, e}
+    catch
+      :exit, reason ->
+        Logger.error("#{__MODULE__} exit during boot_agents: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
