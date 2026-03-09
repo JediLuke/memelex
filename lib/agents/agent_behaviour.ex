@@ -724,7 +724,8 @@ defmodule Memelex.Agents.Behaviour do
               steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
               findings: abort_findings,
               step_results: step_context,
-              abort_reason: inspect(reason)
+              abort_reason: inspect(reason),
+              error_step: step_id
             })
 
             clear_step_state()
@@ -1001,7 +1002,8 @@ defmodule Memelex.Agents.Behaviour do
               steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
               findings: abort_findings,
               step_results: step_context,
-              abort_reason: inspect(reason)
+              abort_reason: inspect(reason),
+              error_step: step_id
             })
 
             clear_step_state()
