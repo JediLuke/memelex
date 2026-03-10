@@ -111,14 +111,14 @@ defmodule Memelex.TidBit do
   #   Memelex.My.Wiki.add_tag(tidbit, tag)
   # end
 
-  # @doc ~s(When we need to reference a TidBit e.g. a list of TidBits, use this function to get the reference.)
-  # def construct_reference(%{title: t, uuid: uuid}) do
-  #   %{title: t, uuid: uuid}
-  # end
+  @doc ~s(When we need to reference a TidBit e.g. a list of TidBits, use this function to get the reference.)
+  def construct_reference(%{title: t, uuid: uuid}) do
+    %{title: t, uuid: uuid}
+  end
 
   @doc ~s(This is the string format used to reference TidBits inside other TidBits.)
   def construct_link_string(%{title: t, uuid: uuid}) do
-    "#{t}-[#{t}/#{uuid}]"
+    "[#{t}](memex://#{uuid})"
   end
 
   @doc """
@@ -344,6 +344,14 @@ defmodule Memelex.TidBit do
   def modify(%__MODULE__{data: %Agent{} = agent} = tidbit, %{agent_config: new_config}) when is_map(new_config) do
     merged = Map.merge(agent.config || %{}, new_config)
     %{tidbit | data: %{agent | config: merged}}
+  end
+
+  def modify(%__MODULE__{} = tidbit, %{links: new_links}) when is_list(new_links) do
+    %{tidbit | links: new_links}
+  end
+
+  def modify(%__MODULE__{} = tidbit, %{backlinks: new_backlinks}) when is_list(new_backlinks) do
+    %{tidbit | backlinks: new_backlinks}
   end
 
   # TODO probably dont keep this one but just to get the ball rolling on a new feature...

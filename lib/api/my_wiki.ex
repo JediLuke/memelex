@@ -215,6 +215,75 @@ defmodule Memelex.My.Wiki do
     Memelex.Fluxus.event({:open_tidbit, get!(t_uuid)})
   end
 
+  @doc ~s(Convenience: returns the memex:// link string for a tidbit.)
+  def link_string(%Memelex.TidBit{} = tidbit) do
+    Memelex.TidBit.construct_link_string(tidbit)
+  end
+
+  @doc ~s(Returns the backlinks list for a tidbit by UUID.)
+  def backlinks_for(uuid) when is_binary(uuid) do
+    case get(uuid) do
+      {:ok, %Memelex.TidBit{backlinks: backlinks}} -> backlinks || []
+      _ -> []
+    end
+  end
+
+  @doc """
+  BFS graph walk from a starting UUID to a given depth,
+  following both links and backlinks. Returns a list of
+  `%{uuid, title, depth, link_count, backlink_count, tags}`.
+  """
+  def graph_walk(start_uuid, max_depth \\ 2) when is_binary(start_uuid) do
+    do_graph_walk([{start_uuid, 0}], max_depth, MapSet.new(), [])
+  end
+
+  defp do_graph_walk([], _max_depth, _visited, acc), do: Enum.reverse(acc)
+
+  defp do_graph_walk([{uuid, depth} | rest], max_depth, visited, acc) do
+    if MapSet.member?(visited, uuid) do
+      do_graph_walk(rest, max_depth, visited, acc)
+    else
+      visited = MapSet.put(visited, uuid)
+
+      case get(uuid) do
+        {:ok, %Memelex.TidBit{} = t} ->
+          links = t.links || []
+          backlinks = t.backlinks || []
+
+          node = %{
+            uuid: t.uuid,
+            title: t.title,
+            depth: depth,
+            link_count: length(links),
+            backlink_count: length(backlinks),
+            tags: t.tags
+          }
+
+          neighbors =
+            if depth < max_depth do
+              link_uuids = Enum.map(links, &normalize_uuid/1)
+              backlink_uuids = Enum.map(backlinks, &normalize_uuid/1)
+
+              (link_uuids ++ backlink_uuids)
+              |> Enum.reject(&is_nil/1)
+              |> Enum.reject(&MapSet.member?(visited, &1))
+              |> Enum.map(&{&1, depth + 1})
+            else
+              []
+            end
+
+          do_graph_walk(rest ++ neighbors, max_depth, visited, [node | acc])
+
+        _ ->
+          do_graph_walk(rest, max_depth, visited, acc)
+      end
+    end
+  end
+
+  defp normalize_uuid(%{uuid: uuid}), do: uuid
+  defp normalize_uuid(%{"uuid" => uuid}), do: uuid
+  defp normalize_uuid(_), do: nil
+
   @doc ~s(Create a link between two TidBits.)
   def link(base_node, link_node) do
     # links/backlinks are just saved lists of references to other TidBits
