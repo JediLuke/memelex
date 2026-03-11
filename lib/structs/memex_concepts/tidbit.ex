@@ -252,6 +252,10 @@ defmodule Memelex.TidBit do
   #   save(new_tidbit)
   # end
 
+  def modify(%__MODULE__{} = tidbit, %{title: new_title}) when is_binary(new_title) do
+    %{tidbit | title: new_title}
+  end
+
   def modify(%__MODULE__{} = tidbit, %{tag: new_tag}) when is_binary(new_tag) do
     modify(tidbit, %{add_tags: [new_tag]})
   end

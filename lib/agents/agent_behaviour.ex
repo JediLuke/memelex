@@ -2315,10 +2315,12 @@ defmodule Memelex.Agents.Behaviour do
       def add_note(text) when is_binary(text) do
         case Process.get(:step_tidbit_state) do
           %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            cycle = get_in(agent.config || %{}, ["cycle_count"]) || 0
             note = %{
               "text" => text,
               "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
-              "phase" => Process.get(:step_phase, :unknown) |> to_string()
+              "phase" => Process.get(:step_phase, :unknown) |> to_string(),
+              "cycle" => cycle
             }
             new_notes = (agent.notes || []) ++ [note]
             new_agent = %{agent | notes: new_notes}
