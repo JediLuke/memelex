@@ -36,7 +36,10 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           evaluation: [],
           history: list(map()),
           chat_history: list(map()),
-          chat_read_index: non_neg_integer()
+          chat_read_index: non_neg_integer(),
+          plan_state: map(),
+          notes: list(map()),
+          goals: list(map())
         }
 
   use StructAccess
@@ -45,8 +48,28 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
   @default_run_policy %{perceive: :await_approval, plan: :await_approval, act: :await_approval, adapt: :await_approval, calibrate: :auto}
   @all_auto_policy %{perceive: :auto, plan: :auto, act: :auto, adapt: :auto, calibrate: :auto}
 
+  @plan_tier_template %{"path" => nil, "cycle" => nil, "updated_at" => nil}
+
   def default_run_policy, do: @default_run_policy
   def all_auto_policy, do: @all_auto_policy
+
+  @doc "Generate a properly shaped plan_state with all tier keys present."
+  def gen_plan_state do
+    %{
+      "executive" => @plan_tier_template,
+      "strategic" => @plan_tier_template,
+      "tactical"  => @plan_tier_template
+    }
+  end
+
+  @doc "Ensure a plan_state map has all required tier keys with proper shape."
+  def normalize_plan_state(nil), do: gen_plan_state()
+  def normalize_plan_state(ps) when is_map(ps) do
+    gen_plan_state()
+    |> Map.merge(ps, fn _tier, default, existing ->
+      if is_map(existing), do: Map.merge(default, existing), else: default
+    end)
+  end
 
   defstruct [
     :name,
@@ -60,7 +83,12 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
     run_policy: %{perceive: :await_approval, plan: :await_approval, act: :await_approval, adapt: :await_approval, calibrate: :auto},
     history: [],
     chat_history: [],
-    chat_read_index: 0
+    chat_read_index: 0,
+    plan_state: %{"executive" => %{"path" => nil, "cycle" => nil, "updated_at" => nil},
+                   "strategic" => %{"path" => nil, "cycle" => nil, "updated_at" => nil},
+                   "tactical"  => %{"path" => nil, "cycle" => nil, "updated_at" => nil}},
+    notes: [],
+    goals: []
   ]
 
   # NOTE this has to go *after* we've defined the struct
@@ -106,6 +134,9 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
       history: args["history"] || [],
       chat_history: args["chat_history"] || [],
       chat_read_index: args["chat_read_index"] || 0,
+      plan_state: normalize_plan_state(args["plan_state"]),
+      notes: args["notes"] || [],
+      goals: args["goals"] || [],
     }
   end
 

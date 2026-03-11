@@ -902,6 +902,29 @@ defmodule Memelex.Agents.Behaviour do
           Logger.warning("#{__MODULE__} substep mismatch: expected #{current_substep_id}, got #{step_id}")
           {:noreply, state}
         else
+          # Check if any upstream substep was skipped — if so, auto-skip this one
+          # to prevent cascading :badkey crashes when accessing previous results
+          upstream_skipped = Enum.any?(substep_context, fn {_k, v} ->
+            is_map(v) and Map.get(v, :status) == :skipped
+          end)
+
+          if upstream_skipped do
+            Logger.warning("Substep #{step_id} auto-skipped: upstream substep was skipped")
+
+            # Pre-set retry count to max so handle_substep_task_result skips immediately
+            Process.put({:step_retries, step_id}, @max_step_retries)
+
+            handle_substep_task_result({:error, "upstream substep failed"},
+              %{step_id: step_id, phase: phase, parent_id: parent_id,
+                substep_index: substep_index, substep_context: substep_context,
+                substep_findings: substep_findings, substep_specs: substep_specs,
+                substep_queue: substep_queue,
+                step_queue: step_queue, step_index: step_index,
+                step_context: step_context, step_findings: step_findings,
+                step_specs: step_specs, ag_state: ag_state,
+                step_start_time: System.monotonic_time(:millisecond)},
+              state)
+          else
           # Broadcast substep as :running
           broadcast_step_update(ag_state, %{
             phase: phase,
@@ -966,6 +989,7 @@ defmodule Memelex.Agents.Behaviour do
           Process.put(:step_running_task, task)
 
           {:noreply, state}
+          end # upstream_skipped else
         end
       end
 
@@ -2246,6 +2270,131 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       defp step_timings, do: Process.get(:step_timings, %{})
+
+      @doc """
+      Update the plan_state on the agent's tidbit for a specific tier.
+      Called from within execute_step when a plan artifact is produced.
+
+      ## Examples
+
+          update_plan_tier(:executive, "/path/to/executive_plan.md", 42)
+          update_plan_tier(:strategic, "/path/to/plan_document.md", 40)
+          update_plan_tier(:tactical, "/path/to/tactical_plan.json", 44)
+      """
+      def update_plan_tier(tier, path, cycle) when tier in [:strategic, :executive, :tactical] do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            current_plan_state = Agent.normalize_plan_state(agent.plan_state)
+            new_entry = %{
+              "path" => path,
+              "cycle" => cycle,
+              "updated_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+            }
+            new_plan_state = Map.put(current_plan_state, to_string(tier), new_entry)
+            new_agent = %{agent | plan_state: new_plan_state}
+            new_tidbit = %{tidbit | data: new_agent}
+            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            Process.put(:step_tidbit_state, new_tidbit)
+            :ok
+          _ ->
+            Logger.warning("update_plan_tier called but no :step_tidbit_state available")
+            :error
+        end
+      end
+
+      @doc """
+      Add a note to the agent's scratch pad. Notes persist across cycles
+      and are available to all phases. Use for working memory, reminders,
+      hypotheses, or anything that should carry forward.
+
+      ## Examples
+
+          add_note("Try using llama for this step next cycle")
+          add_note("The scenic scissor fix broke hit-testing in nested groups")
+      """
+      def add_note(text) when is_binary(text) do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            note = %{
+              "text" => text,
+              "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+              "phase" => Process.get(:step_phase, :unknown) |> to_string()
+            }
+            new_notes = (agent.notes || []) ++ [note]
+            new_agent = %{agent | notes: new_notes}
+            new_tidbit = %{tidbit | data: new_agent}
+            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            Process.put(:step_tidbit_state, new_tidbit)
+            :ok
+          _ ->
+            Logger.warning("add_note called but no :step_tidbit_state available")
+            :error
+        end
+      end
+
+      @doc "Get all notes from the agent's scratch pad."
+      def get_notes do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{notes: notes}} when is_list(notes) -> notes
+          _ -> []
+        end
+      end
+
+      @doc "Clear all notes (e.g. after consolidating into knowledge)."
+      def clear_notes do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            new_agent = %{agent | notes: []}
+            new_tidbit = %{tidbit | data: new_agent}
+            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            Process.put(:step_tidbit_state, new_tidbit)
+            :ok
+          _ -> :error
+        end
+      end
+
+      @doc "Get the agent's current goals."
+      def get_goals do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{goals: goals}} when is_list(goals) -> goals
+          _ -> []
+        end
+      end
+
+      @doc "Set the agent's goals (replaces entire list). Each goal: %{\"text\" => ..., \"horizon\" => \"short\"|\"long\", \"status\" => \"active\"|\"achieved\"|\"deferred\", \"added_cycle\" => N}"
+      def set_goals(goals) when is_list(goals) do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            new_agent = %{agent | goals: goals}
+            new_tidbit = %{tidbit | data: new_agent}
+            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            Process.put(:step_tidbit_state, new_tidbit)
+            :ok
+          _ -> :error
+        end
+      end
+
+      @doc "Add a single goal to the agent's goals list."
+      def add_goal(text, horizon \\ "short") when is_binary(text) and horizon in ["short", "long"] do
+        case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
+            cycle = get_in((agent.config || %{}), ["cycle_count"]) || 0
+            goal = %{
+              "text" => text,
+              "horizon" => horizon,
+              "status" => "active",
+              "added_cycle" => cycle,
+              "updated_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+            }
+            new_goals = (agent.goals || []) ++ [goal]
+            new_agent = %{agent | goals: new_goals}
+            new_tidbit = %{tidbit | data: new_agent}
+            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            Process.put(:step_tidbit_state, new_tidbit)
+            :ok
+          _ -> :error
+        end
+      end
 
       @doc "Get the stream callback for the currently running step (for passing to ClaudeCli)"
       def stream_callback do

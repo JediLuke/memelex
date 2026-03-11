@@ -6,6 +6,12 @@ defmodule Memelex.My.Wiki do
   alias Memelex.Utils.TidBits.ConstructorLogic, as: TidBitUtils
   require Logger
 
+  @doc "Check if the WikiServer process is alive and ready to accept calls."
+  def available? do
+    pid = GenServer.whereis(WikiServer)
+    is_pid(pid) and Process.alive?(pid)
+  end
+
   # def new(param_one, param_two) do
   #   Logger.warning "Here, we should be enabling things like:
 
