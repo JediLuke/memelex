@@ -2497,8 +2497,22 @@ defmodule Memelex.Agents.Behaviour do
               {:error, {:llm_unavailable, reason}}
           end
         else
-          {messages, opts} = maybe_inject_system_message(messages, opts, backend)
-          Quicksilver.LlmEngine.complete(messages, opts)
+          # For non-CLI backends with tools: route through Conversation
+          has_tools? = Keyword.has_key?(opts, :allowed_tools) or Keyword.has_key?(opts, :tools)
+          native? = has_tools? and backend_supports_native_tools?(backend)
+
+          if native? do
+            Logger.info("[LLM] #{phase}.#{step_id} → #{backend} (native tools) via Conversation")
+            llm_complete_via_conversation(messages, phase, opts)
+            |> case do
+              {:ok, response, _state} -> {:ok, response}
+              {:error, reason} -> {:error, reason}
+            end
+          else
+            Logger.info("[LLM] #{phase}.#{step_id} → #{backend} direct")
+            {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+            Quicksilver.LlmEngine.complete(messages, opts)
+          end
         end
       end
 
@@ -2539,6 +2553,7 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        Logger.info("[LLM] #{phase} → #{backend} (no tools) direct")
         {messages, opts} = maybe_inject_system_message(messages, opts, backend)
         Quicksilver.LlmEngine.complete(messages, opts)
       end
@@ -2548,9 +2563,96 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
-        {messages, opts} = maybe_inject_system_message(messages, opts, backend)
-        opts = sanitize_opts_for_backend(opts, backend)
-        Quicksilver.LlmEngine.complete_with_state(messages, state, opts)
+
+        # For non-CLI backends with native tool support: route through Conversation
+        # which handles the tool-calling loop. CLI backends handle tools internally.
+        has_tools? = Keyword.has_key?(opts, :allowed_tools) or Keyword.has_key?(opts, :tools)
+        native? = backend != :claude_cli and has_tools? and
+          backend_supports_native_tools?(backend)
+
+        tool_count = case Keyword.get(opts, :allowed_tools) do
+          l when is_list(l) -> length(l)
+          :all -> :all
+          _ -> 0
+        end
+
+        if native? do
+          Logger.info("[LLM] #{phase} → #{backend} (native tools: #{tool_count}) via Conversation")
+          llm_complete_via_conversation(messages, phase, opts)
+        else
+          Logger.info("[LLM] #{phase} → #{backend} (tools: #{tool_count}) direct")
+          {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+          opts = sanitize_opts_for_backend(opts, backend)
+          Quicksilver.LlmEngine.complete_with_state(messages, state, opts)
+        end
+      end
+
+      # Route through Conversation for native-tool backends (llama_cpp, etc.)
+      # Converts the messages + cli_options into a Conversation.send call
+      defp llm_complete_via_conversation(messages, phase, opts) do
+        backend = Keyword.get(opts, :backend, llm_backend_for_phase(phase))
+
+        # Extract the user message (last message) and system prompt
+        {system_prompt, user_message} = extract_conversation_parts(messages, opts)
+
+        # Pass through tool names to Conversation for Registry filtering.
+        # These should be Quicksilver Registry names (read_file, search_files, etc.)
+        # or :all for unrestricted access.
+        tools = case Keyword.get(opts, :allowed_tools) do
+          list when is_list(list) -> list
+          :all -> :all
+          _ -> :all
+        end
+
+        conv = Quicksilver.Conversation.new(
+          system_prompt: system_prompt,
+          tools: tools,
+          backend: backend,
+          stream_callback: Keyword.get(opts, :stream_callback),
+          max_iterations: Keyword.get(opts, :max_turns, 50),
+          per_iteration_timeout: Keyword.get(opts, :timeout, 300_000)
+        )
+
+        case Quicksilver.Conversation.send(conv, user_message) do
+          {:ok, response, _conv} -> {:ok, response, %{}}
+          {:error, reason} -> {:error, reason}
+        end
+      end
+
+      defp extract_conversation_parts(messages, opts) do
+        system_prompt = Keyword.get(opts, :system_prompt)
+
+        # If no explicit system prompt, check for system messages
+        {system_prompt, messages} = if system_prompt do
+          {system_prompt, messages}
+        else
+          case messages do
+            [%{role: "system", content: sys} | rest] -> {sys, rest}
+            [%{role: :system, content: sys} | rest] -> {sys, rest}
+            _ -> {nil, messages}
+          end
+        end
+
+        # The last user message becomes the conversation input
+        user_content = messages
+          |> Enum.filter(fn m -> m.role in ["user", :user] end)
+          |> List.last()
+          |> case do
+            %{content: c} when is_binary(c) -> c
+            nil ->
+              # Fallback: concatenate all message contents
+              Enum.map_join(messages, "\n\n", fn m ->
+                "#{m.role}: #{m.content}"
+              end)
+          end
+
+        {system_prompt, user_content}
+      end
+
+      defp backend_supports_native_tools?(backend_key) do
+        backend_mod = Quicksilver.LlmEngine.resolve_backend(backend_key)
+        function_exported?(backend_mod, :supports_native_tools?, 0) and
+          backend_mod.supports_native_tools?()
       end
 
       @doc """
