@@ -2876,7 +2876,7 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 3, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0
+      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 3, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0, llm_backend_for_phase: 1
 
       @max_reboot_attempts 5
       def handle_info(:reboot, {:boot_failed, retries: x})
