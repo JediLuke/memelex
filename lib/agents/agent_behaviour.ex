@@ -227,6 +227,62 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, state, state}
       end
 
+      @doc """
+      Lean status snapshot — always responds fast, no heavy data.
+      Returns a map with everything needed to understand what the agent is doing.
+      """
+      def handle_call(:status, _from, %Memelex.TidBit{data: %Agent{} = agent} = state) do
+        step_queue = Process.get(:step_queue)
+        step_index = Process.get(:step_index)
+        step_specs = Process.get(:step_specs, [])
+        substep_queue = Process.get(:substep_queue)
+        substep_index = Process.get(:substep_index)
+
+        current_step = if step_queue && step_index && step_index < length(step_queue) do
+          Enum.at(step_queue, step_index)
+        end
+
+        current_substep = if substep_queue && substep_index && substep_index < length(substep_queue) do
+          Enum.at(substep_queue, substep_index)
+        end
+
+        running_task = Process.get(:step_running_task)
+
+        status = %{
+          name: agent.name,
+          status: agent.status,
+          phase: agent.loop_phase,
+          cycle_count: get_in(agent.config, ["cycle_count"]) || 0,
+          speed: get_in(agent.config, ["speed"]) || "walk",
+
+          # Step pipeline
+          step: current_step,
+          step_index: step_index,
+          step_total: if(step_queue, do: length(step_queue), else: nil),
+          substep: current_substep,
+          substep_index: substep_index,
+          substep_total: if(substep_queue, do: length(substep_queue), else: nil),
+
+          # Is work happening right now?
+          busy: running_task != nil,
+
+          # Task queue summary (count, not the full list)
+          task_count: if(is_list(agent.plans), do: length(agent.plans), else: 0),
+          finding_count: length(Process.get(:step_findings, [])),
+
+          # Timing
+          step_timings: Process.get(:step_timings, %{}),
+
+          # Last stream text (tail only)
+          stream_tail: case Process.get(:step_stream_text) do
+            nil -> nil
+            text -> text |> String.split("\n") |> Enum.take(-3) |> Enum.join("\n")
+          end
+        }
+
+        {:reply, status, state}
+      end
+
       def handle_call(:get_pipeline_state, _from, state) do
         step_specs = Process.get(:step_specs)
         step_queue = Process.get(:step_queue)

@@ -289,6 +289,45 @@ defmodule Memelex.My.Agents do
     end
   end
 
+  @doc """
+  Get a lean status snapshot from a running agent. Always responds fast.
+
+  ## Examples
+      Memelex.My.Agents.status("ephemelex")
+      Memelex.My.Agents.status(:ephemelex)
+      Memelex.My.Agents.status(Memelex.My.Agents.Ephemelex)
+  """
+  def status(name) when is_binary(name) do
+    case find(name) do
+      nil -> {:error, :not_found}
+      tidbit -> status(tidbit)
+    end
+  end
+
+  def status(name) when is_atom(name) do
+    # Could be a module atom or a shorthand like :ephemelex
+    mod = case Process.whereis(name) do
+      nil ->
+        # Try as a shorthand — capitalize and prepend namespace
+        full = Module.concat(Memelex.My.Agents, name |> to_string() |> Macro.camelize() |> String.to_atom())
+        if Process.whereis(full), do: full, else: nil
+      _pid -> name
+    end
+
+    if mod do
+      GenServer.call(mod, :status, 5_000)
+    else
+      {:error, :not_running}
+    end
+  end
+
+  def status(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}) do
+    case Process.whereis(agent_mod) do
+      nil -> {:error, :not_running}
+      _pid -> GenServer.call(agent_mod, :status, 5_000)
+    end
+  end
+
   def delete(%Memelex.TidBit{} = tidbit) do
     # shut down the process
     Memelex.AgentHandler.shutdown_agent(tidbit)
