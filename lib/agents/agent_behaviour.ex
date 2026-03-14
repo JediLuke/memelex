@@ -1672,6 +1672,20 @@ defmodule Memelex.Agents.Behaviour do
           :calibrate -> calibrate(tidbit_state)
         end
 
+        # Merge any state mutations that steps wrote to :step_tidbit_state
+        # (e.g. update_plan_tier, add_note, set_goals) back into ag_state
+        # before clear_step_state destroys it.
+        ag_state = case Process.get(:step_tidbit_state) do
+          %Memelex.TidBit{data: %Agent{} = updated} ->
+            %{ag_state |
+              plan_state: updated.plan_state,
+              notes: updated.notes,
+              goals: updated.goals,
+              config: updated.config
+            }
+          _ -> ag_state
+        end
+
         Process.delete(:finalize_step_context)
         clear_step_state()
 
