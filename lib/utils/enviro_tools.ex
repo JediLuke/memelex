@@ -168,11 +168,11 @@ defmodule Memelex.Utils.EnviroTools do
   end
 
   def deactivate(nil) do
-    Logger.warn("cannot deactivate Memex, as there was no active environment...")
+    Logger.warning("cannot deactivate Memex, as there was no active environment...")
   end
 
   def deactivate(%{name: memex_name}) when is_binary(memex_name) do
-    Logger.warn("de-activating #{memex_name}...")
+    Logger.warning("de-activating #{memex_name}...")
 
     Registry.lookup(Memelex.EnviroRegistry, {Memelex.Environment.TreeTopSuprvsr, memex_name})
     |> case do

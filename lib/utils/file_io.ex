@@ -52,7 +52,7 @@ defmodule Memelex.Utils.FileIO do
       {:ok, data} ->
         case Memelex.Utils.Encryption.decrypt(data, key) do
           :error ->
-            Logger.warn("Fetch passwords failed!")
+            Logger.warning("Fetch passwords failed!")
             []
 
           data when is_bitstring(data) ->

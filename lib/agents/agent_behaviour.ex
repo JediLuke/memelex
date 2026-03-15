@@ -227,6 +227,45 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, state, state}
       end
 
+      # ── Goal CRUD (works from IEx, no step context needed) ──
+
+      def handle_call(:get_goals, _from, %Memelex.TidBit{data: %Agent{goals: goals}} = state) do
+        {:reply, goals || [], state}
+      end
+
+      def handle_call({:add_goal, text, horizon}, _from, %Memelex.TidBit{data: %Agent{} = agent} = state) do
+        cycle = get_in((agent.config || %{}), ["cycle_count"]) || 0
+        goal = %{
+          "text" => text,
+          "horizon" => horizon,
+          "status" => "active",
+          "added_cycle" => cycle,
+          "updated_at" => DateTime.utc_now() |> DateTime.to_iso8601()
+        }
+        new_goals = (agent.goals || []) ++ [goal]
+        new_agent = %{agent | goals: new_goals}
+        {:ok, new_state} = save_state(new_agent)
+        {:reply, :ok, new_state}
+      end
+
+      def handle_call({:remove_goal, index}, _from, %Memelex.TidBit{data: %Agent{} = agent} = state) when is_integer(index) do
+        goals = agent.goals || []
+        if index >= 0 and index < length(goals) do
+          new_goals = List.delete_at(goals, index)
+          new_agent = %{agent | goals: new_goals}
+          {:ok, new_state} = save_state(new_agent)
+          {:reply, :ok, new_state}
+        else
+          {:reply, {:error, :out_of_range}, state}
+        end
+      end
+
+      def handle_call({:set_goals, goals}, _from, %Memelex.TidBit{data: %Agent{} = agent} = state) when is_list(goals) do
+        new_agent = %{agent | goals: goals}
+        {:ok, new_state} = save_state(new_agent)
+        {:reply, :ok, new_state}
+      end
+
       @doc """
       Lean status snapshot — always responds fast, no heavy data.
       Returns a map with everything needed to understand what the agent is doing.
@@ -1494,13 +1533,19 @@ defmodule Memelex.Agents.Behaviour do
         Process.delete(:slow_run)
         Process.delete(:completed_background_tasks)
 
-        # Clean slate: clear all phase outputs so stale data doesn't affect the new cycle
+        # Clean slate: wipe everything for a true fresh start
         agent_state = %{ag_state |
           loop_phase: :perceive,
           percepts: [],
           plans: [],
           results: [],
-          evaluation: []
+          evaluation: [],
+          notes: [],
+          goals: [],
+          history: [],
+          chat_history: [],
+          chat_read_index: 0,
+          plan_state: Agent.gen_plan_state()
         }
         {:ok, new_t_state} = save_state(agent_state)
 

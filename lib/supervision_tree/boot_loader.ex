@@ -20,7 +20,7 @@ defmodule Memelex.App.BootLoader do
     # REMINDER: By default, Flamelex boots with the memelex config [active?: false]
     case Application.get_env(:memelex, :active?) do
       false ->
-        Logger.warn("Memelex booted into mode: `:inactive` -- not starting the Memex.")
+        Logger.warning("Memelex booted into mode: `:inactive` -- not starting the Memex.")
         {:ok, %{}}
 
       true ->
@@ -47,7 +47,7 @@ defmodule Memelex.App.BootLoader do
         {:noreply, state}
 
       true ->
-        Logger.warn(
+        Logger.warning(
           "booting Memex with no environment configured...\n\nConsider using `Memelex.load_env/1` to load a Memex environment."
         )
 

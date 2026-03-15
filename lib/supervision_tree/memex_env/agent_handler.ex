@@ -118,7 +118,7 @@ defmodule Memelex.AgentHandler do
         do_boot_agent(agent)
       end)
     else
-      Logger.warn("Not booting custom agents because `boot_custom_agents?()` returned false.")
+      Logger.warning("Not booting custom agents because `boot_custom_agents?()` returned false.")
     end
 
     :ok
@@ -203,7 +203,7 @@ defmodule Memelex.AgentHandler do
   #     }) do
   #   case Process.whereis(agent_mod) do
   #     nil ->
-  #       Logger.warn("Unable to shutdown agent #{agent_mod} because it's not running.")
+  #       Logger.warning("Unable to shutdown agent #{agent_mod} because it's not running.")
 
   #     pid ->
   #       GenServer.call(pid, :shutdown)

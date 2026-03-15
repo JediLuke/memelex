@@ -21,7 +21,7 @@ defmodule Memelex.My.Agents do
       })
 
     {:ok, module_file_path} = Memelex.Utils.AgentUtils.write_agent_module_file(memex_env, agent_t)
-    [{_module, _bytecode}] = Code.load_file(module_file_path)
+    [{_module, _bytecode}] = Code.compile_file(module_file_path)
 
     # Memelex.Environment.compile_and_load_file(full_file_path)
 
@@ -122,7 +122,7 @@ defmodule Memelex.My.Agents do
       catch
         :exit, {:noproc, _} ->
           # Agent process not running, just update the TidBit directly
-          Logger.warn("Agent process not running, updating TidBit directly")
+          Logger.warning("Agent process not running, updating TidBit directly")
           updated_agent = %{tidbit.data | status: :inactive}
           updated_tidbit = %{tidbit | data: updated_agent}
           Memelex.My.Wiki.save(updated_tidbit)
@@ -325,6 +325,70 @@ defmodule Memelex.My.Agents do
     case Process.whereis(agent_mod) do
       nil -> {:error, :not_running}
       _pid -> GenServer.call(agent_mod, :status, 5_000)
+    end
+  end
+
+  # ── Goal CRUD ──
+
+  @doc """
+  List goals for a running agent.
+
+  ## Examples
+      Memelex.My.Agents.goals("ephemelex")
+  """
+  def goals(name) when is_binary(name) or is_atom(name) do
+    call_agent(name, :get_goals)
+  end
+
+  @doc """
+  Add a goal to a running agent.
+
+  ## Examples
+      Memelex.My.Agents.add_goal("ephemelex", "Improve GUI performance", "short")
+      Memelex.My.Agents.add_goal("ephemelex", "Build reusable component library", "long")
+  """
+  def add_goal(name, text, horizon \\ "medium") when is_binary(text) and horizon in ["short", "medium", "long"] do
+    call_agent(name, {:add_goal, text, horizon})
+  end
+
+  @doc """
+  Remove a goal by index (0-based).
+
+  ## Examples
+      Memelex.My.Agents.remove_goal("ephemelex", 0)
+  """
+  def remove_goal(name, index) when is_integer(index) do
+    call_agent(name, {:remove_goal, index})
+  end
+
+  @doc """
+  Replace all goals for a running agent.
+  """
+  def set_goals(name, goals) when is_list(goals) do
+    call_agent(name, {:set_goals, goals})
+  end
+
+  defp call_agent(name, msg) when is_binary(name) do
+    case find(name) do
+      nil -> {:error, :not_found}
+      tidbit -> call_agent(tidbit, msg)
+    end
+  end
+
+  defp call_agent(name, msg) when is_atom(name) do
+    mod = case Process.whereis(name) do
+      nil ->
+        full = Module.concat(Memelex.My.Agents, name |> to_string() |> Macro.camelize() |> String.to_atom())
+        if Process.whereis(full), do: full, else: nil
+      _pid -> name
+    end
+    if mod, do: GenServer.call(mod, msg, 5_000), else: {:error, :not_running}
+  end
+
+  defp call_agent(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}, msg) do
+    case Process.whereis(agent_mod) do
+      nil -> {:error, :not_running}
+      _pid -> GenServer.call(agent_mod, msg, 5_000)
     end
   end
 

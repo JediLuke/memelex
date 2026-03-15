@@ -31,7 +31,7 @@ defmodule Memelex.App do
     ]
 
     if is_nil(System.get_env("XLA_TARGET")) do
-      Logger.warn(
+      Logger.warning(
         "no `XLA_TARGET` env variable found - Memelex can't use the GPU for neural-network tasks!!"
       )
     end

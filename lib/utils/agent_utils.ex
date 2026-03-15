@@ -88,7 +88,7 @@ defmodule Memelex.Utils.AgentUtils do
   end
 
   def start_agent(_memex_env, agent) do
-    Logger.warn("Unable to start agent: #{inspect(agent)}")
+    Logger.warning("Unable to start agent: #{inspect(agent)}")
     :error
   end
 

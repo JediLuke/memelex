@@ -200,7 +200,7 @@ defmodule Memelex.WikiServer do
   def create_new_wiki_file_if_one_doesnt_exist(state) do
     # make new wiki file if one doesn't exist
     if not File.exists?(wiki_file(state)) do
-      Logger.warn(
+      Logger.warning(
         "Could not find a Wiki file for this environment. Creating one now... #{inspect(wiki_file(state))}"
       )
 

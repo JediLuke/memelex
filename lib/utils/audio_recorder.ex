@@ -87,7 +87,7 @@ defmodule Memelex.Utils.AudioRecorderServer do
   @impl true
   def handle_info(:timeout, state) do
     if state.recording? do
-      Logger.warn("Recording stopped due to 15-minute timeout.")
+      Logger.warning("Recording stopped due to 15-minute timeout.")
       stop_recording_task(state.task)
       new_state = %{state | recording?: false, task: nil}
       {:noreply, new_state}
@@ -98,7 +98,7 @@ defmodule Memelex.Utils.AudioRecorderServer do
 
   # def handle_info(_anything, state) do
   #   # if state.recording? do
-  #   #   Logger.warn("Recording stopped due to 15-minute timeout.")
+  #   #   Logger.warning("Recording stopped due to 15-minute timeout.")
   #   #   stop_recording_task(state.task)
   #   #   new_state = %{state | recording?: false, task: nil}
   #   #   {:noreply, new_state}

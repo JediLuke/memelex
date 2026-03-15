@@ -200,7 +200,7 @@ defmodule Memelex.Utils.WikiManagement do
 
       {:error, :enoent} ->
         # Logger.info("Could not find external file: #{file_path}")
-        # Logger.warn(": #{file_path}")
+        # Logger.warning(": #{file_path}")
         IO.puts(
           "Could not find (during cleanup!) an external file. Could not delete external file: #{file_path}"
         )

@@ -71,7 +71,7 @@ defmodule Memelex.EventListener do
   # end
 
   # def do_process(memelex_event) do
-  #   Logger.warn("#{__MODULE__} *NOT* handling event: #{inspect(memelex_event)} - ignoring...")
+  #   Logger.warning("#{__MODULE__} *NOT* handling event: #{inspect(memelex_event)} - ignoring...")
   #   :ignore
   # end
 end

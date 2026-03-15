@@ -25,7 +25,7 @@ defmodule Memelex.LLModels.AsyncBooter do
   end
 
   def handle_info({:EXIT, _pid, reason}, state) do
-    Logger.warn("Memelex.LLModels.Supervisor exited with reason: #{inspect(reason)}")
+    Logger.warning("Memelex.LLModels.Supervisor exited with reason: #{inspect(reason)}")
     # Take any necessary action here, such as restarting the process or alerting someone
     {:noreply, state}
   end

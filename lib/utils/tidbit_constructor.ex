@@ -316,7 +316,7 @@ defmodule Memelex.Utils.TidBits.ConstructorLogic do
   end
 
   def add_tag(params, tag) do
-    Logger.warn("Did you mean `apply_tag/2`??")
+    Logger.warning("Did you mean `apply_tag/2`??")
     apply_tag(params, tag)
   end
 

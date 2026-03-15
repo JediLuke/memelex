@@ -218,7 +218,7 @@ defmodule Memelex.Environment do
       task = reload_modz_file(memex_env, modz_file)
       {:noreply, memex_env |> Map.merge(%{async_task_ref: task.ref})}
     else
-      Logger.warn("No Customizations found for this environment...")
+      Logger.warning("No Customizations found for this environment...")
       {:noreply, memex_env}
     end
   end
