@@ -2,6 +2,9 @@ defmodule Memelex.NxServ.Whisper do
   use GenServer
   require Logger
 
+  # Bumblebee is an optional dep for local GPU inference — suppress undefined warnings
+  @compile {:no_warn_undefined, [Bumblebee, Bumblebee.Audio, EXLA, EXLA.Backend]}
+
   def start_link(args) do
     GenServer.start_link(__MODULE__, args, name: __MODULE__)
   end
