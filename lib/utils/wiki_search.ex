@@ -46,6 +46,11 @@ defmodule Memelex.Utils.WikiSearch do
     find_all(wiki, search_term, %{"cutoff" => @jaro_cutoff, "max_t" => 50})
   end
 
+  def find_all(_wiki, unknown_arg) do
+    Logger.warning("WikiSearch.find_all/2 called with unexpected argument: #{inspect(unknown_arg)}, returning []")
+    []
+  end
+
   def find_all(wiki, search_term, %{"cutoff" => cutoff, "max_t" => max_t})
       when is_binary(search_term) and is_integer(max_t) do
     wiki
