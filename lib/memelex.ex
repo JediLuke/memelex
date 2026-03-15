@@ -39,6 +39,15 @@ defmodule Memelex do
 
   defdelegate who_am_i, to: Memelex.Utils.EnviroTools
 
+  @doc "Public facade: construct a new Environment struct from params map."
+  def new_environment(params), do: Memelex.Environment.new(params)
+
+  @doc "Public facade: get the currently loaded memex environment."
+  def current_environment(), do: Memelex.Environment.get_environment()
+
+  @doc "Public facade: check if a TidBit wraps an Agent struct."
+  defdelegate is_agent?(tidbit), to: Memelex.My.Agents, as: :agent_tidbit?
+
   def backup do
     Memelex.Utils.Backups.perform_backup_procedure()
   end

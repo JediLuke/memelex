@@ -391,6 +391,20 @@ defmodule Memelex.My.Agents do
     end
   end
 
+  @doc """
+  Returns true if the TidBit contains an Agent struct in its `data` field.
+  Used by Merlinex (and other consumers) to identify agent tidbits without
+  importing the internal Agent struct path directly.
+  """
+  def agent_tidbit?(%Memelex.TidBit{data: %Agent{}}), do: true
+  def agent_tidbit?(_), do: false
+
+  @doc """
+  Boot an agent process via AgentHandler. Low-level start — use `activate/1`
+  for the full load-compile-activate cycle.
+  """
+  def boot(%Memelex.TidBit{} = tidbit), do: Memelex.AgentHandler.start_agent(tidbit)
+
   def delete(%Memelex.TidBit{} = tidbit) do
     # shut down the process
     Memelex.AgentHandler.stop_agent(tidbit)
