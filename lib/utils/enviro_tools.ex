@@ -91,7 +91,7 @@ defmodule Memelex.Utils.EnviroTools do
 
       if write_memex_dotfile? do
         IO.puts("Writing new memex env file...")
-        {:ok, dotfile} = write_new_memex_dotfile(memex_env)
+        {:ok, _dotfile} = write_new_memex_dotfile(memex_env)
       end
 
 

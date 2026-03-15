@@ -4,10 +4,6 @@ defmodule Memelex.Agents.AgentFunctions do
   """
 
 
-  @doc """
-  Take into account the Agent state & compile a Sitution-Report (Sit-Rep).
-  """
-
   # def get_sit_rep(
   #       %Memelex.TidBit{
   #         data: %Agent{

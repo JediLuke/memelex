@@ -85,6 +85,6 @@ defmodule Memelex.My.VoiceMemos do
         type: ["external", "audio/mpeg"],
         data: %{"file_path" => file_path}
       }) do
-    {:ok, result} = Memelex.NxServ.Whisper.transcribe(file_path)
+    {:ok, _result} = Memelex.NxServ.Whisper.transcribe(file_path)
   end
 end

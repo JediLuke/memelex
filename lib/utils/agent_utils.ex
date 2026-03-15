@@ -7,12 +7,12 @@ defmodule Memelex.Utils.AgentUtils do
   def write_agent_module_file(
         %Memelex.Environment{} = memex_env,
         %Memelex.TidBit{
-          uuid: t_uuid,
+          uuid: _t_uuid,
           data:
             %Agent{
               config: %{
                 # "type" => "gen_server",
-                "mfa" => {agent_module, :start_link, [[]]}
+                "mfa" => {_agent_module, :start_link, [[]]}
               }
             } = agent
         } = agent_t
@@ -67,7 +67,7 @@ defmodule Memelex.Utils.AgentUtils do
     start_agent(agent)
   end
 
-  def start_agent(memex_env, %Agent{
+  def start_agent(_memex_env, %Agent{
         config: %{
           # note we don't accept any params for an agent (yet!?>)
           "type" => "gen_server",

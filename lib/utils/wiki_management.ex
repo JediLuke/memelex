@@ -187,11 +187,11 @@ defmodule Memelex.Utils.WikiManagement do
   end
 
   def cleanup_external_files(
-        state,
+        _state,
         %{
           data: %{"file_path" => file_path},
           type: ["external", _filetype]
-        } = tidbit
+        } = _tidbit
       ) do
     case File.rm(file_path) do
       :ok ->

@@ -1,5 +1,4 @@
 defmodule Memelex.My.Snippets do
-  alias Memelex.WikiServer
   alias Memelex.Utils.TidBits.ConstructorLogic, as: TidBitUtils
   @snippets_tag "my_snippets"
 

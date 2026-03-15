@@ -2,7 +2,6 @@ defmodule Memelex.Utils.Backups do
   @moduledoc """
   Utilities for managing Memex backups.
   """
-  alias Memelex.WikiServer
   require Logger
 
   def perform_backup_procedure() do
@@ -12,7 +11,7 @@ defmodule Memelex.Utils.Backups do
               do
                 perform_backup_procedure(:all_systems_go, backups_dir)
               else
-                error -> 
+                _error ->
                   {:error, "Could not find the backups directory"}
               end 
     # if File.exists?(backups_directory()) do

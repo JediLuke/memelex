@@ -1,5 +1,4 @@
 defmodule Memelex.My.Blog do
-  alias Memelex.WikiServer
 
   def new_idea(title) when is_bitstring(title) do
     new_idea(%{title: title})

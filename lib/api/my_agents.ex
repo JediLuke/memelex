@@ -29,6 +29,37 @@ defmodule Memelex.My.Agents do
     Memelex.AgentHandler.boot_agent(agent)
   end
 
+  def new(%{"name" => name} = args) do
+    # Capitalize name for valid Elixir module name
+    capitalized_name = to_camel_case(name)
+
+    # NOTE we need to put "Elixir." in front of the module name because we use String.to_existing_atom
+    # later down the line, and that atom must start with Elixir. for it to already exist
+    agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
+
+    config =
+      args["config"] ||
+        %{}
+        # |> Map.put("type", "gen_server")
+        |> Map.put("mfa", {agent_module, :start_link, [[]]})
+
+    %Agent{} =
+      structified_args =
+      args
+      |> Map.put("config", config)
+      |> Agent.new()
+
+    new(structified_args)
+  end
+
+  def new(name) when is_bitstring(name) do
+    new(%{"name" => name})
+  end
+
+  def new do
+    raise "Must at least give the agent a name!"
+  end
+
   @doc """
   Activate an agent - loads module, starts GenServer process, then asks the agent
   to activate itself (updating its internal state and persisting to memex).
@@ -158,38 +189,6 @@ defmodule Memelex.My.Agents do
 
   def deactivate(_), do: {:error, :invalid_agent}
 
-  def new(%{"name" => name} = args) do
-    # Capitalize name for valid Elixir module name
-    capitalized_name = to_camel_case(name)
-
-    # NOTE we need to put "Elixir." in front of the module name because we use String.to_existing_atom
-    # later down the line, and that atom must start with Elixir. for it to already exist
-    agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
-    # agent_module = "Elixir.Memelex.My.Agents." <> name
-
-    config =
-      args["config"] ||
-        %{}
-        # |> Map.put("type", "gen_server")
-        |> Map.put("mfa", {agent_module, :start_link, [[]]})
-
-    %Agent{} =
-      structified_args =
-      args
-      |> Map.put("config", config)
-      |> Agent.new()
-
-    new(structified_args)
-  end
-
-  def new(name) when is_bitstring(name) do
-    new(%{"name" => name})
-  end
-
-  def new do
-    raise "Must at least give the agent a name!"
-  end
-
   def all do
     Memelex.My.Wiki.find_all(tagged: "my_agents")
   end
@@ -218,7 +217,7 @@ defmodule Memelex.My.Agents do
   Stop an agent (keep process running but disable autonomous execution).
   Agent can still be nudged manually.
   """
-  def stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = tidbit) do
+  def stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
     case Process.whereis(agent_mod) do
       nil ->
         {:error, :not_running}
@@ -230,7 +229,7 @@ defmodule Memelex.My.Agents do
   @doc """
   Run an agent (enable autonomous execution — sets all phases to :auto).
   """
-  def run(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = tidbit) do
+  def run(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
     case Process.whereis(agent_mod) do
       nil ->
         {:error, :not_running}
@@ -407,10 +406,4 @@ defmodule Memelex.My.Agents do
     |> Enum.join("")
   end
 
-  defp to_snake_case(string) do
-    string
-    |> String.split(~r/[^a-zA-Z0-9]+/)
-    |> Enum.map(&String.downcase/1)
-    |> Enum.join("_")
-  end
 end

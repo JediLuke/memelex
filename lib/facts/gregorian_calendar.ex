@@ -1,19 +1,4 @@
 defmodule Memelex.Facts.GregorianCalendar do
-  @months [
-    :january,
-    :february,
-    :march,
-    :april,
-    :may,
-    :june,
-    :july,
-    :august,
-    :september,
-    :october,
-    :november,
-    :december
-  ]
-
   # used to compute the title for today's Journal entry
   # deprecate this I think it's part of std lib anyway
   def day_name(1), do: "Monday"

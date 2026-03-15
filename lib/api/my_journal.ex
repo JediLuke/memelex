@@ -1,5 +1,4 @@
 defmodule Memelex.My.Journal do
-  alias Memelex.WikiServer
   alias Memelex.Facts.GregorianCalendar
   alias Memelex.Utils.StringifyDateTimes
   require Logger

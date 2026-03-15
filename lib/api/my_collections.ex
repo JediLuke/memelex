@@ -135,7 +135,7 @@ defmodule Memelex.My.Collections do
     end
   end
 
-  def force_refresh(%Memelex.TidBit{data: %Collection{}} = collection_t) do
+  def force_refresh(%Memelex.TidBit{data: %Collection{}} = _collection_t) do
     # go through the collection & refresh names etc
   end
 

@@ -101,7 +101,7 @@ defmodule Memelex.App.BootLoader do
     """)
   end
 
-  def probe(%{name: memex_name, memex_directory: memex_dir} = env)
+  def probe(%{name: memex_name, memex_directory: memex_dir} = _env)
       when is_bitstring(memex_name) and
              is_bitstring(memex_dir) do
     if File.dir?(memex_dir) do

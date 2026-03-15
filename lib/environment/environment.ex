@@ -82,7 +82,6 @@ defmodule Memelex.Environment do
   # the Application config to set that
   def get_env, do: get_environment()
 
-  @dotfile "/home/luke"
   def get_environment do
     Application.get_env(:memelex, :environment)
     # TODO this should pull the whole Environment struct from ETS
@@ -189,6 +188,7 @@ defmodule Memelex.Environment do
     {:noreply, memex_env}
   end
 
+  @impl GenServer
   def handle_call(:who_am_i?, _from, memex_env) do
     {:reply, {:ok, memex_env.name}, memex_env}
   end
@@ -224,9 +224,10 @@ defmodule Memelex.Environment do
   end
 
   # The task completed successfully - note all the same-name variable matching in this header
+  @impl GenServer
   def handle_info(
         {ref, {:reloaded_modz_file, [env_modz_module | _rest]}},
-        %{name: env_name, async_task_ref: ref} = state
+        %{name: _env_name, async_task_ref: ref} = state
       ) do
     Logger.info("Successfully reloaded my_modz!")
 

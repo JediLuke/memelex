@@ -3,7 +3,6 @@ defmodule Memelex.My.Wiki do
   W.I.K.I. = What I Know is...
   """
   alias Memelex.WikiServer
-  alias Memelex.Utils.TidBits.ConstructorLogic, as: TidBitUtils
   require Logger
 
   @doc "Check if the WikiServer process is alive and ready to accept calls."

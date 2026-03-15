@@ -59,9 +59,6 @@ defmodule Memelex.Agents.Supervisor do
     DynamicSupervisor.terminate_child(__MODULE__, pid)
   end
 
-  @doc """
-  Stop an agent by its module name.
-  """
   def stop_agent(agent_module) when is_atom(agent_module) do
     case Process.whereis(agent_module) do
       nil ->

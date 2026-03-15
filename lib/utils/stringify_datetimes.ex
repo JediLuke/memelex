@@ -22,9 +22,6 @@ defmodule Memelex.Utils.StringifyDateTimes do
     "#{day_of_the_month}-#{day_of_the_week_abbreviation}"
   end
 
-  @doc """
-  Format a datetime for a voice memo filename with the format 'YYYY-MM-DD-HH-mm'.
-  """
   def format(datetime, :voice_memo_filename) do
     year = datetime |> format("year_as_XXXX")
     day = datetime.day |> pad_to_double_digit_string()

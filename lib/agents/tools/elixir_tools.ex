@@ -337,7 +337,7 @@ end
 
   def try_compile(code) do
     case Code.compile_string(code) do
-      [{module, binary}] when is_atom(module) ->
+      [{module, _binary}] when is_atom(module) ->
         {:ok, "Compiled successfully", module}
       errors ->
         IO.inspect(code)

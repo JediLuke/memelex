@@ -1,5 +1,4 @@
 defmodule Memelex.My.Bills do
-  alias Memelex.WikiServer
 
   #   defmodule Memelex.My.Billz do
 

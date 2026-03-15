@@ -490,7 +490,7 @@ defmodule Memelex.TidBit do
 
   def modify(
         %__MODULE__{} = tidbit,
-        %{"due_date" => d_date} = due_date
+        %{"due_date" => _d_date} = due_date
       ) do
     if not Enum.member?(tidbit.tags, "#TODO") do
       raise "Can not modify the priority of a TidBit which is not a #TODO."
@@ -505,7 +505,7 @@ defmodule Memelex.TidBit do
         # %{tidbit | meta: [%{"urgency" => 1, "importance" => 1}]}
         %{tidbit | meta: [due_date]}
 
-      [%{"due_date" => dd} = _t_meta] ->
+      [%{"due_date" => _dd} = _t_meta] ->
         # probably we want to overwrite here, or put the old/new one in as the next in a list of actions or something
         raise "This TODO already has a planned date."
 
@@ -658,7 +658,7 @@ defmodule Memelex.TidBit do
       %{meta: [%{"priority" => p}]} ->
         p
 
-      otherwise ->
+      _otherwise ->
         nil
     end
   end

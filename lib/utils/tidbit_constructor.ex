@@ -222,11 +222,11 @@ defmodule Memelex.Utils.TidBits.ConstructorLogic do
     # raise "TidBits with no type cannot contain data"
   end
 
-  def check_the_data_is_valid_for_the_given_type(%{type: nil, data: d} = params) when not is_nil(d) do
+  def check_the_data_is_valid_for_the_given_type(%{type: nil, data: d} = _params) when not is_nil(d) do
     raise "TidBits with no type cannot contain data"
   end
 
-  def check_the_data_is_valid_for_the_given_type(%{type: [], data: d} = params) when not is_nil(d) do
+  def check_the_data_is_valid_for_the_given_type(%{type: [], data: d} = _params) when not is_nil(d) do
     raise "TidBits with no type cannot contain data"
   end
 
@@ -324,7 +324,7 @@ defmodule Memelex.Utils.TidBits.ConstructorLogic do
     params |> Map.merge(%{tags: tlist ++ [tag]})
   end
 
-  def apply_tag(%{"tags" => tlist} = params, tag) when is_list(tlist) and is_bitstring(tag) do
+  def apply_tag(%{"tags" => tlist} = _params, tag) when is_list(tlist) and is_bitstring(tag) do
     raise "how did we get a string key here??"
   end
 

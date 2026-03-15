@@ -1,5 +1,4 @@
 defmodule Memelex.My.Docs do
-  alias Memelex.WikiServer
 
   @tag "my_docs"
 

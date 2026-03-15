@@ -49,6 +49,11 @@ defmodule Memelex.AgentHandler do
     {:noreply, state}
   end
 
+  def handle_cast({:start_agent, %Agent{} = agent}, state) do
+    do_boot_agent(agent)
+    {:noreply, state}
+  end
+
   # TODO this should probably be a dynamic supervisor, not a GenServer...
 
   def handle_info({:EXIT, _pid, _reason}, state) do
@@ -63,11 +68,6 @@ defmodule Memelex.AgentHandler do
       {:error, reason} ->
         Logger.warning("#{__MODULE__} failed to boot agents: #{inspect(reason)}")
     end
-    {:noreply, state}
-  end
-
-  def handle_cast({:start_agent, %Agent{} = agent}, state) do
-    do_boot_agent(agent)
     {:noreply, state}
   end
 

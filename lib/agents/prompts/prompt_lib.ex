@@ -1,5 +1,4 @@
 defmodule Memelex.Agents.PromptLib do
-  alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
 
   def sys_prompt(:auto_ceo) do
     """

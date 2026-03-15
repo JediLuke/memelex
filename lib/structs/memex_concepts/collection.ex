@@ -18,8 +18,6 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Collection do
 
   @derive Jason.Encoder
 
-  @valid_types ["ordered_list", "tag_heirarchy", "computed"]
-
   defstruct name: nil,
             description: nil,
             type: nil,

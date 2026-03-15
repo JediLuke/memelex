@@ -31,6 +31,11 @@ defmodule Memelex.My.TODOs do
     new(%{title: title, data: data})
   end
 
+  # more convenient to use keyword lists on the CLI
+  def new(title, tags: tlist) when is_bitstring(title) do
+    new(%{title: title, tags: tlist})
+  end
+
   # we override here to allow a user to just type in a single
   # string, and we will accept it and turn it into a list
   def new(%{tags: tag} = params) when is_bitstring(tag) do
@@ -56,14 +61,6 @@ defmodule Memelex.My.TODOs do
     params
     |> Map.merge(%{tags: [@tag]})
     |> Memelex.My.Wiki.new()
-  end
-
-  # more convenient to use keyword lists on the CLI
-  def new(title, tags: tlist) when is_bitstring(title) do
-    new(%{title: title, tags: tlist})
-    # if push_gui_changes_too?() do
-    # Memelex.Fluxus.event(:show_todos)
-    # end
   end
 
   # I have gone to type this a few times, so just make it available and
