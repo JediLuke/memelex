@@ -41,10 +41,9 @@ defmodule Memelex.App.BootLoader do
 
         {:noreply, state}
 
-      env_declared_in_elixir_app_config?() ->
-        # TODO here we need to load the environment from the config
-        # and then boot it
-        {:noreply, state}
+      # TODO: implement env_declared_in_elixir_app_config? when ready
+      # env_declared_in_elixir_app_config?() ->
+      #   {:noreply, state}
 
       true ->
         Logger.warning(
@@ -178,8 +177,4 @@ defmodule Memelex.App.BootLoader do
     spawn(fn -> System.stop(1) end)
   end
 
-  # if we have /home/user/some/directory/here, return `here`, the last part
-  defp get_last_directory_part(directory) do
-    directory |> Path.split() |> List.last()
-  end
 end

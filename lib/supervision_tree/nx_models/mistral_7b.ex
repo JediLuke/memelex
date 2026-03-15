@@ -34,8 +34,8 @@ defmodule Memelex.NxModels.Mistral7B do
             model: "gpt-4o",
             messages: [
               %{"role" => "system", "content" => sys_prompt},
-              %{"role" => "system", "content" => Memelex.My.Agents.Zosimos.explain_architecture_prompt()},
-              %{"role" => "user", "content" => Memelex.My.Agents.Zosimos.build_hypercard_component_prompt()}
+              # Zosimos agent module no longer exists — prompts removed
+              %{"role" => "user", "content" => prompt}
             ]
           )
   end

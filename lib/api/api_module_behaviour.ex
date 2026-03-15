@@ -4,8 +4,6 @@ defmodule Memelex.Behaviours.ApiModule do
 
   defmacro __using__(macro_opts) do
     quote location: :keep, bind_quoted: [macro_opts: macro_opts] do
-      @behaviour ApiModuleBehaviour
-
       def tag do
         if is_nil(@tag), do: raise("You must set a tag for this API module.")
         @tag

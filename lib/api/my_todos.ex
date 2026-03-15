@@ -437,22 +437,22 @@ defmodule Memelex.My.TODOs do
     list
     |> Enum.filter(fn
       %{meta: [%{"due_date" => due_date}]} ->
-        due_date = make_datetype(due_date)
+        due_date = make_datetype(due_date) |> to_date()
 
-        due_date >= this_week.start and
-          due_date <= this_week.end
+        Date.compare(due_date, this_week.start) != :lt and
+          Date.compare(due_date, this_week.end) != :gt
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
-        plnd_date = make_datetype(week_start)
+        plnd_date = make_datetype(week_start) |> to_date()
 
-        plnd_date >= this_week.start and
-          plnd_date <= this_week.end
+        Date.compare(plnd_date, this_week.start) != :lt and
+          Date.compare(plnd_date, this_week.end) != :gt
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
-        plnd_date = make_datetype(plnd_date)
+        plnd_date = make_datetype(plnd_date) |> to_date()
 
-        plnd_date >= this_week.start and
-          plnd_date <= this_week.end
+        Date.compare(plnd_date, this_week.start) != :lt and
+          Date.compare(plnd_date, this_week.end) != :gt
 
       _otherwise ->
         false
@@ -465,22 +465,22 @@ defmodule Memelex.My.TODOs do
     list
     |> Enum.filter(fn
       %{meta: [%{"due_date" => due_date}]} ->
-        due_date = make_datetype(due_date)
+        due_date = make_datetype(due_date) |> to_date()
 
-        due_date >= this_month.start and
-          due_date <= this_month.end
+        Date.compare(due_date, this_month.start) != :lt and
+          Date.compare(due_date, this_month.end) != :gt
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
-        plnd_date = make_datetype(week_start)
+        plnd_date = make_datetype(week_start) |> to_date()
 
-        plnd_date >= this_month.start and
-          plnd_date <= this_month.end
+        Date.compare(plnd_date, this_month.start) != :lt and
+          Date.compare(plnd_date, this_month.end) != :gt
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
-        plnd_date = make_datetype(plnd_date)
+        plnd_date = make_datetype(plnd_date) |> to_date()
 
-        plnd_date >= this_month.start and
-          plnd_date <= this_month.end
+        Date.compare(plnd_date, this_month.start) != :lt and
+          Date.compare(plnd_date, this_month.end) != :gt
 
       _otherwise ->
         false
@@ -493,22 +493,22 @@ defmodule Memelex.My.TODOs do
     list
     |> Enum.filter(fn
       %{meta: [%{"due_date" => due_date}]} ->
-        due_date = make_datetype(due_date)
+        due_date = make_datetype(due_date) |> to_date()
 
-        due_date >= next_month.start and
-          due_date <= next_month.end
+        Date.compare(due_date, next_month.start) != :lt and
+          Date.compare(due_date, next_month.end) != :gt
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
-        plnd_date = make_datetype(week_start)
+        plnd_date = make_datetype(week_start) |> to_date()
 
-        plnd_date >= next_month.start and
-          plnd_date <= next_month.end
+        Date.compare(plnd_date, next_month.start) != :lt and
+          Date.compare(plnd_date, next_month.end) != :gt
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
-        plnd_date = make_datetype(plnd_date)
+        plnd_date = make_datetype(plnd_date) |> to_date()
 
-        plnd_date >= next_month.start and
-          plnd_date <= next_month.end
+        Date.compare(plnd_date, next_month.start) != :lt and
+          Date.compare(plnd_date, next_month.end) != :gt
 
       _otherwise ->
         false
@@ -516,8 +516,6 @@ defmodule Memelex.My.TODOs do
   end
 
   def filter(list, :action_date_passed) do
-    today = Memelex.My.Calendar.today()
-
     list
     |> Enum.filter(&action_date_passed?/1)
   end
@@ -645,6 +643,9 @@ defmodule Memelex.My.TODOs do
   # def make_datetype(%{"the_week_beginning_on" => week_start}) do
   #   make_datetype(week_start)
   # end
+
+  defp to_date(%Date{} = d), do: d
+  defp to_date(%DateTime{} = dt), do: DateTime.to_date(dt)
 
   def make_datetype(%Date{} = d), do: d
 
