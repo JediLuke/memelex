@@ -42,7 +42,7 @@ defmodule Memelex.My.Journal do
   end
 
   # either finds, or creates, the TidBit & text file for a Journal entry
-  defp find_journal_entry(datetime) do
+  def find_journal_entry(datetime) do
     tidbit_title = journal_page_title(datetime)
 
     {:ok, tidbits} = Memelex.WikiServer |> GenServer.call(:list_all_tidbits)
