@@ -20,7 +20,7 @@ defmodule Memelex.My.Meetings do
 
   @doc ~s(Fetch the whole list of TODOs)
   def list do
-    Memelex.My.Wiki.list()
+    Memelex.My.Wiki.all()
     |> Enum.filter(fn tidbit -> tidbit.type |> Enum.member?(@my_meetings) end)
   end
 end

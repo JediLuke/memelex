@@ -65,10 +65,6 @@ defmodule Memelex.Utils.StringifyDateTimes do
     pad_to_double_digit_string(h) <> ":" <> pad_to_double_digit_string(m)
   end
 
-  def format(%{hour: h, minute: m} = _datetime, "24hr HH:mm") do
-    pad_to_double_digit_string(h) <> ":" <> pad_to_double_digit_string(m)
-  end
-
   def format(%{hour: h, minute: m, second: s} = _datetime, "24hr HH_mm_ss") do
     hour = pad_to_double_digit_string(h)
     minute = pad_to_double_digit_string(m)

@@ -30,14 +30,12 @@ defmodule Memelex.Utils.Backups do
 
     this_backup =
       case fetch_backup_records() do
-             [] -> Memelex.BackupRecord.construct(%{
-                     version: "1",
-                     date: now
+             [] -> Memelex.BackupRecord.new(%{
+                     version: "1"
                    })
         records -> last_backup = hd(records)
-                   Memelex.BackupRecord.construct(%{
-                     version: last_backup.version |> increment_version(),
-                     date: now
+                   Memelex.BackupRecord.new(%{
+                     version: last_backup.version |> increment_version()
                    })
       end
     

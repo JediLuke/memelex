@@ -126,40 +126,8 @@ defmodule Memelex.My.TODOs do
   # end
 
   def selected do
-    # call fluxus radix, look and see if we havew a selected todo & return it
-    # {:ok, rdx_state} = GenServer.call(Flamelex.Fluxus.RadixStore, :get_state)
-
-    # TODO this is a hack, we should be able to get the selected todo from the radix state
-    # raise "re-jig this"
-    # TODO actually a with statement might be elegant here
-    case Flamelex.Fluxus.RadixStore.get() do
-      %{
-        layers: %{
-          one: %{
-            active_apps: [
-              Flamelex.GUI.Component.TODOlist,
-              Flamelex.GUI.Component.TODOdetails
-            ]
-          }
-        },
-        apps: %{
-          # HERE
-          # todo_details: %Memelex.TidBit{} = t
-          # NOTE - trying to put these rigidly defines state structs here made me realise (cause it didnt compile lol)
-          # that this code shouldn;t be here, we should throw an event instead. I'm haxing so I'm
-          # gonna keep this function going for a bit but I need to comment out the state stuff
-          # to get it to compile, but I'm gonna leave this here as a reminder to myself
-          # todo_details: %Flamelex.GUI.Component.TODOdetails.State{tidbit: %Memelex.TidBit{} = t}
-          todo_details: %{tidbit: %Memelex.TidBit{} = t}
-        }
-      } ->
-        t
-
-      otherwise ->
-        raise "why you callin `selected TODO` on a state we don't code for???"
-        # IO.inspect(otherwise)
-        # nil
-    end
+    # TODO: wire up to Merlinex state when a GUI selection mechanism exists
+    nil
   end
 
   def show do
@@ -471,20 +439,20 @@ defmodule Memelex.My.TODOs do
       %{meta: [%{"due_date" => due_date}]} ->
         due_date = make_datetype(due_date)
 
-        due_date >= this_week.start() and
-          due_date <= this_week.end()
+        due_date >= this_week.start and
+          due_date <= this_week.end
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
         plnd_date = make_datetype(week_start)
 
-        plnd_date >= this_week.start() and
-          plnd_date <= this_week.end()
+        plnd_date >= this_week.start and
+          plnd_date <= this_week.end
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
         plnd_date = make_datetype(plnd_date)
 
-        plnd_date >= this_week.start() and
-          plnd_date <= this_week.end()
+        plnd_date >= this_week.start and
+          plnd_date <= this_week.end
 
       _otherwise ->
         false
@@ -499,20 +467,20 @@ defmodule Memelex.My.TODOs do
       %{meta: [%{"due_date" => due_date}]} ->
         due_date = make_datetype(due_date)
 
-        due_date >= this_month.start() and
-          due_date <= this_month.end()
+        due_date >= this_month.start and
+          due_date <= this_month.end
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
         plnd_date = make_datetype(week_start)
 
-        plnd_date >= this_month.start() and
-          plnd_date <= this_month.end()
+        plnd_date >= this_month.start and
+          plnd_date <= this_month.end
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
         plnd_date = make_datetype(plnd_date)
 
-        plnd_date >= this_month.start() and
-          plnd_date <= this_month.end()
+        plnd_date >= this_month.start and
+          plnd_date <= this_month.end
 
       _otherwise ->
         false
@@ -527,20 +495,20 @@ defmodule Memelex.My.TODOs do
       %{meta: [%{"due_date" => due_date}]} ->
         due_date = make_datetype(due_date)
 
-        due_date >= next_month.start() and
-          due_date <= next_month.end()
+        due_date >= next_month.start and
+          due_date <= next_month.end
 
       %{meta: [%{"planned_date" => %{"the_week_beginning_on" => week_start}}]} ->
         plnd_date = make_datetype(week_start)
 
-        plnd_date >= next_month.start() and
-          plnd_date <= next_month.end()
+        plnd_date >= next_month.start and
+          plnd_date <= next_month.end
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
         plnd_date = make_datetype(plnd_date)
 
-        plnd_date >= next_month.start() and
-          plnd_date <= next_month.end()
+        plnd_date >= next_month.start and
+          plnd_date <= next_month.end
 
       _otherwise ->
         false
@@ -567,9 +535,9 @@ defmodule Memelex.My.TODOs do
         plnd_date = make_datetype(plnd_date)
         this_week = Memelex.My.Calendar.this_week()
         # IO.inspect(plnd_date)
-        # IO.inspect(this_week.start())
-        # plnd_date < this_week.start()
-        Date.compare(plnd_date, this_week.start()) == :lt
+        # IO.inspect(this_week.start)
+        # plnd_date < this_week.start
+        Date.compare(plnd_date, this_week.start) == :lt
 
       %{meta: [%{"planned_date" => plnd_date}]} ->
         plnd_date = make_datetype(plnd_date)

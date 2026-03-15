@@ -129,7 +129,7 @@ defmodule Memelex.Environment do
 
       %__MODULE__{} = env ->
         # dotfile_path = env.memex_directory <> "/.memelex"
-        dotfile_path = Memelex.App.BootLoader.dotfile_path()
+        dotfile_path = Memelex.App.BootLoader.dotfile()
         Memelex.Utils.FileIO.writemap(dotfile_path, env)
     end
   end
@@ -353,9 +353,9 @@ defmodule Memelex.Environment do
         :ok ->
           :ok
 
-        {:error, _reason} = error ->
-          Logger.error("Failed to load file: #{file}, errror: #{inspect(error)}")
-          error
+        other ->
+          Logger.error("Failed to load file: #{file}, result: #{inspect(other)}")
+          other
       end
     end)
   end

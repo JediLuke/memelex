@@ -16,7 +16,7 @@ defmodule Memelex do
 
   defdelegate environment_details, to: Memelex.Utils.EnviroTools
 
-  defdelegate initialize_new_environment, to: Memelex.Utils.EnviroTools
+  defdelegate initialize_new_environment, to: Memelex.Utils.EnviroTools, as: :start_new_memex
 
   defdelegate load_env(env), to: Memelex.Utils.EnviroTools
 
@@ -24,10 +24,9 @@ defmodule Memelex do
 
   defdelegate new(args), to: Memelex.My.Wiki
 
-  defdelegate edit(args), to: Memelex.My.Wiki
+  defdelegate edit(args), to: Memelex.My.Wiki, as: :open
 
-  defdelegate find!, to: Memelex.My.Wiki
-  defdelegate find!(query), to: Memelex.My.Wiki
+  defdelegate find!(query), to: Memelex.My.Wiki, as: :find_one!
 
   defdelegate start_new_memex, to: Memelex.Utils.EnviroTools
 
@@ -45,7 +44,7 @@ defmodule Memelex do
   end
 
   def recent(x \\ 10) do
-    Memelex.My.Wiki.list()
+    Memelex.My.Wiki.all()
     |> Enum.sort(&(&1.created > &2.created))
     |> Enum.take(x)
   end
