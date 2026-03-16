@@ -89,6 +89,16 @@ defmodule Memelex.Agents.Behaviour do
       def handle_continue(:boot_sequence, _init_state) do
         Logger.debug("#{__MODULE__} starting boot sequence...")
 
+        # Reload agent module from source on every process start.
+        # This ensures describe_phase/step definitions match the latest code,
+        # even when resuming mid-phase after a restart.
+        try do
+          source = Path.join([System.user_home!(), "memex", "Telaranrhiod", "agents", "#{tag()}.ex"])
+          if File.exists?(source), do: Code.compile_file(source)
+        rescue
+          e -> Logger.warning("Module reload on boot failed: #{Exception.message(e)}")
+        end
+
         case run_boot_sequence() do
           {:ok, %Memelex.TidBit{data: %Agent{status: :active}} = agent_t} ->
             Logger.debug("#{__MODULE__} boot sequence complete. Agent is active.")
@@ -2568,12 +2578,12 @@ defmodule Memelex.Agents.Behaviour do
             case get_in(config, ["llm_timeouts", step_key]) do
               nil ->
                 case get_in(config, ["llm_timeouts", to_string(phase)]) do
-                  nil -> 600_000
+                  nil -> 900_000
                   ms -> ms
                 end
               ms -> ms
             end
-          _ -> 600_000
+          _ -> 900_000
         end
       end
 
@@ -2966,7 +2976,8 @@ defmodule Memelex.Agents.Behaviour do
 
       defp kill_running_step_task do
         case Process.get(:step_running_task) do
-          %Task{ref: ref, pid: pid} ->
+          %{ref: ref, pid: pid} ->
+            Logger.info("#{__MODULE__} killing running step task #{inspect(pid)}")
             Process.demonitor(ref, [:flush])
             Process.exit(pid, :kill)
             tasks = Process.get(:background_tasks, %{})
@@ -3116,7 +3127,7 @@ defmodule Memelex.Agents.Behaviour do
       # Forward :stop_stream to the running Task so the CLI port receive loop gets it
       def handle_info(:stop_stream, %Memelex.TidBit{} = state) do
         case Process.get(:step_running_task) do
-          %Task{pid: pid} -> send(pid, :stop_stream)
+          %{pid: pid} -> send(pid, :stop_stream)
           _ -> :ok
         end
         {:noreply, state}
