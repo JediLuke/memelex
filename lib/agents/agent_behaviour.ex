@@ -129,7 +129,10 @@ defmodule Memelex.Agents.Behaviour do
 
       # Stop: set all phases to :await_approval (legacy wrapper)
       def handle_call(:stop, _from, %Memelex.TidBit{data: %Agent{status: :active}} = t_state) do
+        # Kill any running step task immediately
+        kill_running_step_task()
         {:ok, new_t_state} = Memelex.My.Wiki.modify(t_state, %{agent_run_policy: Agent.default_run_policy()})
+        Logger.info("Agent stopped — killed running task, set all phases to await_approval")
         {:reply, {:ok, new_t_state}, new_t_state}
       end
 
@@ -1504,44 +1507,26 @@ defmodule Memelex.Agents.Behaviour do
         {:noreply, state}
       end
 
-      # Start over: reset agent to perceive, clean up any in-progress step state
+      # Start over: reset agent to perceive, clean up any in-progress step state.
+      # Preserves goals, notes, config, and run_policy — only clears transient cycle state.
       def handle_cast(:start_over, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
         Logger.info("Start over requested — current phase: #{phase}")
 
         # Kill any running async step task
         kill_running_step_task()
 
-        # Record cancellation in history if we were mid-phase
-        ag_state = if phase != :perceive or Process.get(:step_queue) != nil do
-          step_context = Process.get(:step_context)
-          partial = if step_context && map_size(step_context) > 0 do
-            Map.keys(step_context) |> Enum.map(&to_string/1) |> Enum.join(", ")
-          else
-            "none"
-          end
-
-          append_to_history(ag_state, phase,
-            input: "start_over",
-            output: "cancelled",
-            notes: "Cancelled at #{phase} (completed steps: #{partial})")
-        else
-          ag_state
-        end
-
         clear_step_state()
         Process.delete(:cycle_run_id)
         Process.delete(:slow_run)
         Process.delete(:completed_background_tasks)
 
-        # Clean slate: wipe everything for a true fresh start
+        # Preserve goals, notes, config, run_policy. Clear transient cycle state + history.
         agent_state = %{ag_state |
           loop_phase: :perceive,
           percepts: [],
           plans: [],
           results: [],
           evaluation: [],
-          notes: [],
-          goals: [],
           history: [],
           chat_history: [],
           chat_read_index: 0,
@@ -1549,7 +1534,7 @@ defmodule Memelex.Agents.Behaviour do
         }
         {:ok, new_t_state} = save_state(agent_state)
 
-        Logger.info("Reset to perceive — ready to go")
+        Logger.info("Reset to perceive — goals/notes/config preserved, history cleared")
         {:noreply, new_t_state}
       end
 
