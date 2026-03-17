@@ -3297,7 +3297,14 @@ def schedule_work_loop(_agent_t) do
 end
 
 def add_logfile_tidbit_to_meta(%Memelex.TidBit{} = agent_t, log_t) do
-  Memelex.My.Wiki.update(agent_t, {:add_meta, %{"logfile_uuid" => log_t.uuid}})
+  # Wiki.update returns {:ok, updated_tidbit} — unwrap so callers get the tidbit directly.
+  # Bug: previously returned the raw {:ok, tidbit} tuple, causing run_boot_sequence to
+  # produce {:ok, {:ok, tidbit}} which crashed handle_continue with a CaseClauseError
+  # on first boot of any newly-created agent.
+  case Memelex.My.Wiki.update(agent_t, {:add_meta, %{"logfile_uuid" => log_t.uuid}}) do
+    {:ok, updated_agent_t} -> updated_agent_t
+    _ -> agent_t
+  end
 end
 
     end
