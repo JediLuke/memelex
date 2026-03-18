@@ -240,6 +240,27 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, state, state}
       end
 
+      @doc "Return current step pipeline progress for live UI sync."
+      def handle_call(:get_step_progress, _from, state) do
+        step_specs = Process.get(:step_specs)
+        step_index = Process.get(:step_index)
+        step_summaries = Process.get(:step_summaries, %{})
+
+        steps = if step_specs && step_index do
+          build_step_broadcast(step_specs, step_index, summaries: step_summaries)
+        else
+          nil
+        end
+
+        progress = %{
+          phase: Process.get(:step_phase),
+          steps: steps,
+          step_results: Process.get(:step_context) || %{},
+          step_timings: step_timings()
+        }
+        {:reply, progress, state}
+      end
+
       # ── Goal CRUD (works from IEx, no step context needed) ──
 
       def handle_call(:get_goals, _from, %Memelex.TidBit{data: %Agent{goals: goals}} = state) do
@@ -1728,6 +1749,8 @@ defmodule Memelex.Agents.Behaviour do
 
         Process.delete(:finalize_step_context)
         clear_step_state()
+        # Clear LLM probe cache on phase transition so the next phase gets a fresh probe
+        Process.delete(:llm_probe_cache)
 
         case handle_phase_result(result, phase, ag_state, tidbit_state) do
           {:ok, output, notes} ->
