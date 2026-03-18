@@ -32,6 +32,7 @@ defmodule Memelex.My.Collections do
   # alias Memelex.WikiServer
   # alias Memelex.Utils.TidBits
   alias Memelex.Lib.Structs.MemexConcepts.V01.Collection
+  alias Memelex.My.Wiki
 
   #   # note - collections, and tags, are the same thing! What we need is this https://tiddlywiki.com/#Order%20of%20Tagged%20Tiddlers
 
@@ -138,6 +139,64 @@ defmodule Memelex.My.Collections do
   def force_refresh(%Memelex.TidBit{data: %Collection{}} = _collection_t) do
     # go through the collection & refresh names etc
   end
+
+  @doc """
+  Resolve a collection tidbit to its list of member tidbits.
+
+  Supports four collection types:
+  - `"ordered_list"` — static list of UUID refs (string or map with :uuid key)
+  - `"tag_query"` — dynamic: all tidbits matching tag(s); items must be a map with :tags and optional :match (:any | :all)
+  - `"backlinks"` — dynamic: all tidbits that link to a target UUID; items must be a map with :target_uuid
+  - `"search"` — dynamic: tidbits matching a title query; items must be a map with :query
+  """
+  def resolve(%Memelex.TidBit{data: %Collection{type: "ordered_list", items: items}})
+      when is_list(items) do
+    items
+    |> Enum.map(fn
+      %{uuid: uuid} -> Wiki.get(uuid)
+      uuid when is_binary(uuid) -> Wiki.get(uuid)
+      _ -> :error
+    end)
+    |> Enum.filter(&match?({:ok, _}, &1))
+    |> Enum.map(fn {:ok, t} -> t end)
+  end
+
+  def resolve(%Memelex.TidBit{data: %Collection{type: "tag_query", items: config}})
+      when is_map(config) do
+    tags = Map.get(config, :tags, []) |> Enum.map(&to_string/1)
+    match_mode = Map.get(config, :match, :any)
+
+    Wiki.all()
+    |> Enum.filter(fn t ->
+      tidbit_tags = (t.tags || []) |> Enum.map(&to_string/1)
+
+      case match_mode do
+        :all -> Enum.all?(tags, &(&1 in tidbit_tags))
+        _ -> Enum.any?(tags, &(&1 in tidbit_tags))
+      end
+    end)
+  end
+
+  def resolve(%Memelex.TidBit{data: %Collection{type: "backlinks", items: %{target_uuid: uuid}}}) do
+    uuid
+    |> Wiki.backlinks_for()
+    |> Enum.map(fn bl ->
+      # backlinks are stored as string-key maps: %{"uuid" => "...", "title" => "..."}
+      bl_uuid = bl["uuid"] || bl[:uuid]
+
+      case bl_uuid && Wiki.get(bl_uuid) do
+        {:ok, tb} -> tb
+        _ -> nil
+      end
+    end)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  def resolve(%Memelex.TidBit{data: %Collection{type: "search", items: %{query: q}}}) do
+    Wiki.find_all(q)
+  end
+
+  def resolve(_), do: []
 
   # def recursively_create_list([], tidrefs), do: tidrefs
 
