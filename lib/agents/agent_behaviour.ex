@@ -2065,8 +2065,14 @@ defmodule Memelex.Agents.Behaviour do
         unread = Enum.drop(history, read_idx)
 
         if unread == [] do
+          # Store empty list so check_user_chat step can read fresh state without
+          # falling back to stale percepts from the previous cycle
+          Process.put(:_unread_chat_for_step, [])
           {percepts, agent}
         else
+          # Store fresh unread messages before advancing read_index so the
+          # check_user_chat perceive step can read them via process dict
+          Process.put(:_unread_chat_for_step, unread)
           chat_percepts = Enum.map(unread, fn msg ->
             %{type: :chat_message, role: msg["role"], content: msg["content"], timestamp: msg["timestamp"]}
           end)
