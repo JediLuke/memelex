@@ -2358,7 +2358,7 @@ defmodule Memelex.Agents.Behaviour do
       def describe_phase(:calibrate), do: [%{id: :calibrate, label: "Calibrate"}]
       def describe_phase(_), do: []
 
-      def execute_step(_step_id, _phase, _context), do: :not_implemented
+      def execute_step(_step_id, _phase, _context), do: {:error, :not_implemented}
 
       @max_context_value_chars 4_000
 
