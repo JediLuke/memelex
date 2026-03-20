@@ -93,7 +93,7 @@ defmodule Memelex.Agents.Behaviour do
         # This ensures describe_phase/step definitions match the latest code,
         # even when resuming mid-phase after a restart.
         try do
-          source = Path.join([System.user_home!(), "memex", "Telaranrhiod", "agents", "#{tag()}.ex"])
+          source = Path.join([Memelex.Utils.ToolBag.memex_directory(), "agents", "#{tag()}.ex"])
           if File.exists?(source), do: Code.compile_file(source)
         rescue
           e -> Logger.warning("Module reload on boot failed: #{Exception.message(e)}")
@@ -1789,16 +1789,16 @@ defmodule Memelex.Agents.Behaviour do
             {:ok, new_t_state} = save_state(agent_state)
             generate_phase_summary(:adapt, ag_state.results, evaluation)
             if next == :calibrate do
-              if Map.get(ag_state.run_policy || %{}, :calibrate, :auto) == :auto, do: schedule_work_loop(nil)
+              if Map.get(ag_state.run_policy || %{}, :calibrate, :auto) == :auto, do: schedule_work_loop(nil, :calibrate)
             else
-              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil)
+              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil, next)
             end
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
             unless record_phase_failure(:adapt) do
-              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil)
+              if should_auto_continue?(ag_state, :adapt), do: schedule_work_loop(nil, :perceive)
             end
             {:noreply, state}
         end
@@ -1813,13 +1813,13 @@ defmodule Memelex.Agents.Behaviour do
             Process.delete(:cycle_run_id)
             {:ok, new_t_state} = save_state(agent_state)
             generate_phase_summary(:calibrate, ag_state.evaluation, evaluation)
-            if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil)
+            if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil, :perceive)
             {:noreply, new_t_state}
 
           {:error, reason} ->
             Logger.error("#{__MODULE__} work cycle failed: #{inspect(reason)}")
             unless record_phase_failure(:calibrate) do
-              if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil)
+              if should_auto_continue?(ag_state, :calibrate), do: schedule_work_loop(nil, :perceive)
             end
             {:noreply, state}
         end
@@ -1913,7 +1913,7 @@ defmodule Memelex.Agents.Behaviour do
               should_auto_continue?(ag_state, phase)
             end
             cond do
-              should_continue -> schedule_work_loop(nil)
+              should_continue -> schedule_work_loop(nil, next)
               Process.get(:slow_run, false) -> maybe_schedule_slow_run_advance()
               true -> :ok
             end
@@ -1923,7 +1923,7 @@ defmodule Memelex.Agents.Behaviour do
             Logger.error("#{__MODULE__} finalize #{phase} from steps failed: #{inspect(reason)}")
             unless record_phase_failure(phase) do
               cond do
-                should_auto_continue?(ag_state, phase) -> schedule_work_loop(nil)
+                should_auto_continue?(ag_state, phase) -> schedule_work_loop(nil, next_phase(phase))
                 Process.get(:slow_run, false) -> maybe_schedule_slow_run_advance()
                 true -> :ok
               end
@@ -3423,12 +3423,38 @@ def schedule_reboot_attempt(timer) do
   Process.send_after(self(), :reboot, timer)
 end
 
-def schedule_work_loop(_agent_t) do
-  delay = case get_agent_speed() do
+def schedule_work_loop(agent_t, next_phase \\ nil)
+
+def schedule_work_loop(_agent_t, next_phase) do
+  base_delay = case get_agent_speed() do
     :run -> 500
     _ -> :timer.seconds(3)
   end
+
+  # Apply cycle cooldown when starting a new cycle (transitioning to perceive)
+  delay = if next_phase == :perceive do
+    cooldown = get_cycle_cooldown()
+    if cooldown > 0 do
+      Logger.info("Cycle cooldown: waiting #{div(cooldown, 60_000)} minutes before next cycle")
+      cooldown
+    else
+      base_delay
+    end
+  else
+    base_delay
+  end
+
   Process.send_after(self(), :work, delay)
+end
+
+defp get_cycle_cooldown do
+  case tidbit() do
+    %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+      config["cycle_cooldown_ms"] || 0
+    _ -> 0
+  end
+rescue
+  _ -> 0
 end
 
 def add_logfile_tidbit_to_meta(%Memelex.TidBit{} = agent_t, log_t) do
