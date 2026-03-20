@@ -559,6 +559,8 @@ defmodule Memelex.Agents.Behaviour do
 
       @max_consecutive_failures 5
       @max_step_retries 2
+      @max_rate_limit_retries 2
+      @rate_limit_base_delay_ms 60_000  # 1 minute base, doubles each retry
 
       defp record_phase_success(phase) do
         Process.put({:consecutive_failures, phase}, 0)
@@ -870,6 +872,66 @@ defmodule Memelex.Agents.Behaviour do
             GenServer.cast(self(), :nudge)
             {:noreply, new_state}
 
+          {:error, {:rate_limited, resets_at} = reason} ->
+            # Rate limit: exponential backoff, stop after max retries
+            rl_key = {:rate_limit_retries, step_id}
+            rl_count = Process.get(rl_key, 0)
+
+            if rl_count < @max_rate_limit_retries do
+              Process.put(rl_key, rl_count + 1)
+              delay = @rate_limit_base_delay_ms * :math.pow(2, rl_count) |> round()
+              delay_str = "#{div(delay, 60_000)}m#{rem(div(delay, 1000), 60)}s"
+              Logger.warning("Rate limited on step #{step_id} (attempt #{rl_count + 1}/#{@max_rate_limit_retries + 1}), backing off #{delay_str}. Resets at: #{inspect(resets_at)}")
+
+              rl_findings = step_findings ++ [%{type: :warning, file: "—",
+                details: "Rate limited (attempt #{rl_count + 1}), backing off #{delay_str}"}]
+              Process.put(:step_findings, rl_findings)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                "Rate limited — retry in #{delay_str}"))
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+                findings: rl_findings,
+                step_results: step_context
+              })
+
+              Process.send_after(self(), {:auto_retry_step, step_id}, delay)
+              {:noreply, state}
+            else
+              Logger.error("Rate limited #{rl_count + 1} times on #{step_id} — stopping agent loop")
+
+              rl_findings = step_findings ++ [%{type: :error, file: "—",
+                details: "Rate limited #{rl_count + 1} times — stopping loop. Resets at: #{inspect(resets_at)}"}]
+
+              # Stop the loop to avoid burning credits
+              case tidbit() do
+                %Memelex.TidBit{data: %Agent{config: config}} = t ->
+                  new_config = Map.put(config || %{}, "speed", "stopped")
+                  Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+                _ -> :ok
+              end
+              Process.put(:slow_run, false)
+
+              error_result = %{status: :rate_limited, resets_at: resets_at, attempts: rl_count + 1}
+              maybe_persist_step(phase, step_id, step_index, error_result, rl_findings)
+              Process.put(:step_findings, rl_findings)
+              new_context = Map.put(step_context, step_id, error_result)
+              Process.put(:step_context, new_context)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Rate limited — loop stopped"))
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+                findings: rl_findings,
+                step_results: new_context
+              })
+
+              {:noreply, state}
+            end
+
           {:error, reason} ->
             retry_key = {:step_retries, step_id}
             retry_count = Process.get(retry_key, 0)
@@ -1171,6 +1233,50 @@ defmodule Memelex.Agents.Behaviour do
             {:ok, new_state} = save_state(agent_state)
             GenServer.cast(self(), :nudge)
             {:noreply, new_state}
+
+          {:error, {:rate_limited, resets_at}} ->
+            # Rate limit on substep: same backoff + stop logic as top-level steps
+            rl_key = {:rate_limit_retries, step_id}
+            rl_count = Process.get(rl_key, 0)
+
+            if rl_count < @max_rate_limit_retries do
+              Process.put(rl_key, rl_count + 1)
+              delay = @rate_limit_base_delay_ms * :math.pow(2, rl_count) |> round()
+              delay_str = "#{div(delay, 60_000)}m#{rem(div(delay, 1000), 60)}s"
+              Logger.warning("Rate limited on substep #{step_id}, backing off #{delay_str}")
+
+              rl_findings = step_findings ++ [%{type: :warning, file: "—",
+                details: "Rate limited on substep (attempt #{rl_count + 1}), backing off #{delay_str}"}]
+              Process.put(:step_findings, rl_findings)
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                "Rate limited — retry in #{delay_str}"))
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_mode,
+                steps: build_step_broadcast(step_specs, step_index,
+                  parent_id: parent_id, substep_specs: substep_specs,
+                  substep_index: substep_index, running: true, summaries: Process.get(:step_summaries, %{})),
+                findings: rl_findings,
+                step_results: Map.put(step_context, parent_id, substep_context)
+              })
+
+              Process.send_after(self(), {:auto_retry_step, step_id}, delay)
+              {:noreply, state}
+            else
+              Logger.error("Rate limited #{rl_count + 1} times on substep #{step_id} — stopping agent loop")
+              case tidbit() do
+                %Memelex.TidBit{data: %Agent{config: config}} = t ->
+                  new_config = Map.put(config || %{}, "speed", "stopped")
+                  Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+                _ -> :ok
+              end
+              Process.put(:slow_run, false)
+
+              error_result = %{status: :rate_limited, resets_at: resets_at, attempts: rl_count + 1}
+              maybe_persist_step(phase, step_id, substep_index, error_result, step_findings)
+              {:noreply, state}
+            end
 
           {:error, reason} ->
             retry_key = {:step_retries, step_id}
