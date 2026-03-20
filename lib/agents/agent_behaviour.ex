@@ -190,7 +190,12 @@ defmodule Memelex.Agents.Behaviour do
         case speed do
           :stopped ->
             Process.put(:slow_run, false)
-          s when s in [:walk, :run, :sprint] ->
+          :walk ->
+            # Walk = manual mode. Set slow_run true (so the pipeline is active)
+            # but DON'T auto-advance — user clicks Go for each step.
+            Process.put(:slow_run, true)
+            if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
+          s when s in [:run, :sprint] ->
             Process.put(:slow_run, true)
             if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
             maybe_schedule_slow_run_advance()
@@ -209,7 +214,10 @@ defmodule Memelex.Agents.Behaviour do
         case speed do
           :stopped ->
             Process.put(:slow_run, false)
-          s when s in [:walk, :run, :sprint] ->
+          :walk ->
+            Process.put(:slow_run, true)
+            if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
+          s when s in [:run, :sprint] ->
             Process.put(:slow_run, true)
             if Process.get(:step_queue) == nil, do: GenServer.cast(self(), :nudge)
             maybe_schedule_slow_run_advance()
@@ -618,7 +626,10 @@ defmodule Memelex.Agents.Behaviour do
 
       defp restore_speed_from_config(%Memelex.TidBit{data: %Agent{config: config}}) when is_map(config) do
         case config["speed"] do
-          s when s in ["walk", "run", "sprint"] ->
+          "walk" ->
+            # Walk = manual mode. Pipeline is active but waits for user to click Go.
+            Process.put(:slow_run, true)
+          s when s in ["run", "sprint"] ->
             Process.put(:slow_run, true)
             maybe_schedule_slow_run_advance()
           _ ->
@@ -1542,13 +1553,15 @@ defmodule Memelex.Agents.Behaviour do
 
       defp maybe_schedule_slow_run_advance do
         if Process.get(:slow_run, false) do
-          delay = case get_agent_speed() do
-            :sprint -> 0
-            :run -> 500
-            :walk -> 5_000
-            _ -> 5_000
+          case get_agent_speed() do
+            # Walk = manual approval. Don't auto-advance — wait for user to click Go.
+            :walk -> :ok
+            # Run = auto-advance with delay between steps
+            :run -> Process.send_after(self(), :slow_run_advance, 500)
+            # Sprint = full speed, no delay
+            :sprint -> Process.send_after(self(), :slow_run_advance, 0)
+            _ -> :ok
           end
-          Process.send_after(self(), :slow_run_advance, delay)
         end
       end
 
@@ -1914,7 +1927,15 @@ defmodule Memelex.Agents.Behaviour do
             end
             cond do
               should_continue -> schedule_work_loop(nil, next)
-              Process.get(:slow_run, false) -> maybe_schedule_slow_run_advance()
+              Process.get(:slow_run, false) ->
+                # At cycle boundary (next phase is perceive), respect cooldown before continuing
+                cooldown = get_cycle_cooldown()
+                if next == :perceive and cooldown > 0 do
+                  Logger.info("Cycle cooldown: waiting #{div(cooldown, 60_000)} minutes before next cycle")
+                  Process.send_after(self(), :slow_run_advance, cooldown)
+                else
+                  maybe_schedule_slow_run_advance()
+                end
               true -> :ok
             end
             {:noreply, new_t_state}
