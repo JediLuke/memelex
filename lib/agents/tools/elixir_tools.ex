@@ -1,4 +1,6 @@
 defmodule Memelex.AgentTools.ElixirTools do
+  require Logger
+
   @moduledoc """
   A utility module to check if the current Elixir project compiles successfully.
 
@@ -308,7 +310,7 @@ end
     with {:ok, code} <- extract_code_block(text),
          {:ok, _success_msg, _module_name} <- try_compile(code) do
 
-        IO.puts "GOT THE FIX WOOHOO"
+        Logger.debug("Compilation fix applied successfully for #{file}")
         {:ok, %{file: file, before: code_before_fix, after: code}}
     end
   end
@@ -340,7 +342,7 @@ end
       [{module, _binary}] when is_atom(module) ->
         {:ok, "Compiled successfully", module}
       errors ->
-        IO.inspect(code)
+        Logger.debug("Compilation failed for code block: #{String.slice(to_string(code), 0, 200)}")
         {:error, "Compilation failed", errors}
     end
   end
