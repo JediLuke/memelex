@@ -17,6 +17,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
 
   @type status :: :active | :inactive
 
+  @type execution_status :: :paused | :running | :waiting
+
   @type run_policy_value :: :auto | :await_approval
 
   # need to be able to captyure agents which are GenServers, and those which are powered by LLMs,

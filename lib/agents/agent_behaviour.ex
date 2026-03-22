@@ -102,6 +102,10 @@ defmodule Memelex.Agents.Behaviour do
         case run_boot_sequence() do
           {:ok, %Memelex.TidBit{data: %Agent{status: :active}} = agent_t} ->
             Logger.debug("#{__MODULE__} boot sequence complete. Agent is active.")
+            # New execution model: boot into paused by default
+            Process.put(:execution_status, :paused)
+            Process.put(:run_speed, :run)
+
             agent_t = if resume_speed_on_boot?(agent_t) do
               restore_speed_from_config(agent_t)
               agent_t
@@ -223,6 +227,52 @@ defmodule Memelex.Agents.Behaviour do
             maybe_schedule_slow_run_advance()
         end
 
+        {:noreply, new_t}
+      end
+
+      # ── New execution model: Step/Walk/Run/Pause ──
+
+      # Pause: stop auto-advancing after current step finishes
+      def handle_cast(:pause, %Memelex.TidBit{} = t_state) do
+        Logger.info("#{__MODULE__} execution: PAUSE")
+        Process.put(:execution_status, :paused)
+        Process.put(:slow_run, false)
+        # Persist to config
+        config = Map.put(t_state.data.config || %{}, "speed", "stopped")
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: config})
+        {:noreply, new_t}
+      end
+
+      # Walk: auto-advance with visibility delay (3s between steps)
+      def handle_cast(:walk, %Memelex.TidBit{} = t_state) do
+        Logger.info("#{__MODULE__} execution: WALK (auto with 3s delay)")
+        Process.put(:execution_status, :running)
+        Process.put(:run_speed, :walk)
+        Process.put(:slow_run, true)
+        config = Map.put(t_state.data.config || %{}, "speed", "walk")
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: config})
+        # Start advancing if not already in a step
+        if Process.get(:step_queue) == nil do
+          GenServer.cast(self(), :nudge)
+        else
+          Process.send_after(self(), :slow_run_advance, 3_000)
+        end
+        {:noreply, new_t}
+      end
+
+      # Run: auto-advance at full speed
+      def handle_cast(:run, %Memelex.TidBit{} = t_state) do
+        Logger.info("#{__MODULE__} execution: RUN (full speed)")
+        Process.put(:execution_status, :running)
+        Process.put(:run_speed, :run)
+        Process.put(:slow_run, true)
+        config = Map.put(t_state.data.config || %{}, "speed", "run")
+        {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: config})
+        if Process.get(:step_queue) == nil do
+          GenServer.cast(self(), :nudge)
+        else
+          Process.send_after(self(), :slow_run_advance, 0)
+        end
         {:noreply, new_t}
       end
 
@@ -1553,12 +1603,14 @@ defmodule Memelex.Agents.Behaviour do
 
       defp maybe_schedule_slow_run_advance do
         if Process.get(:slow_run, false) do
-          case get_agent_speed() do
-            # Walk = manual approval. Don't auto-advance — wait for user to click Go.
-            :walk -> :ok
-            # Run = auto-advance with delay between steps
-            :run -> Process.send_after(self(), :slow_run_advance, 500)
-            # Sprint = full speed, no delay
+          # New model: check :run_speed process dict first, fall back to old config
+          speed = Process.get(:run_speed) || get_agent_speed()
+          case speed do
+            # Walk = auto-advance with visibility delay
+            :walk -> Process.send_after(self(), :slow_run_advance, 3_000)
+            # Run = full speed auto-advance
+            :run -> Process.send_after(self(), :slow_run_advance, 0)
+            # Sprint = same as run (legacy compat)
             :sprint -> Process.send_after(self(), :slow_run_advance, 0)
             _ -> :ok
           end
