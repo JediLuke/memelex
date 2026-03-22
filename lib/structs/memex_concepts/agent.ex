@@ -39,7 +39,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           chat_read_index: non_neg_integer(),
           plan_state: map(),
           notes: list(map()),
-          goals: list(map())
+          goals: list(map()),
+          work_collection_uuid: String.t() | nil
         }
 
   use StructAccess
@@ -88,7 +89,8 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
                    "strategic" => %{"path" => nil, "cycle" => nil, "updated_at" => nil},
                    "tactical"  => %{"path" => nil, "cycle" => nil, "updated_at" => nil}},
     notes: [],
-    goals: []
+    goals: [],
+    work_collection_uuid: nil
   ]
 
   # NOTE this has to go *after* we've defined the struct
@@ -137,6 +139,7 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
       plan_state: normalize_plan_state(args["plan_state"]),
       notes: args["notes"] || [],
       goals: args["goals"] || [],
+      work_collection_uuid: args["work_collection_uuid"],
     }
   end
 
