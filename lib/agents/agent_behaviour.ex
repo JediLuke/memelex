@@ -2153,8 +2153,10 @@ defmodule Memelex.Agents.Behaviour do
 
       defp broadcast_step_update(%Agent{} = ag_state, progress) do
         uuid = uuid()
-        # Auto-include step timings in every step progress broadcast
-        progress = Map.put_new(progress, :step_timings, step_timings())
+        # Auto-include step timings and uuid in every step progress broadcast
+        progress = progress
+          |> Map.put_new(:step_timings, step_timings())
+          |> Map.put_new(:uuid, uuid)
         Merlinex.Utils.PubSub.broadcast(
           topic: {:agent_update, uuid},
           msg: {:agent_phase_progress, progress}
