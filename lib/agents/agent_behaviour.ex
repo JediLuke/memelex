@@ -697,6 +697,13 @@ defmodule Memelex.Agents.Behaviour do
       def handle_cast(:nudge, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state)
           when phase in [:perceive, :plan, :act, :adapt, :calibrate] do
         if step_mode_for_phase?(phase) do
+          # If steps are already done (all complete), finalize instead of restarting
+          existing_queue = Process.get(:step_queue)
+          existing_index = Process.get(:step_index)
+          if existing_queue != nil and existing_index != nil and existing_index >= length(existing_queue) do
+            Logger.info("#{__MODULE__} :nudge but all steps done — finalizing phase #{phase}")
+            handle_cast(:finish_phase, state)
+          else
           # Enter step mode: queue all steps, broadcast first as :awaiting
           steps = describe_phase(phase)
           step_ids = Enum.map(steps, & &1.id)
@@ -732,6 +739,7 @@ defmodule Memelex.Agents.Behaviour do
 
           maybe_schedule_slow_run_advance()
           {:noreply, state}
+          end  # else: steps not done, enter step mode
         else
           # Atomic mode (backwards compatible)
           nudge_atomic(phase, ag_state, state)
@@ -994,69 +1002,90 @@ defmodule Memelex.Agents.Behaviour do
             end
 
           {:error, reason} ->
+            speed = get_agent_speed()
             retry_key = {:step_retries, step_id}
             retry_count = Process.get(retry_key, 0)
 
-            if retry_count < @max_step_retries do
-              Process.put(retry_key, retry_count + 1)
-              Logger.warning("Step #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
+            error_findings = step_findings ++ [%{type: :error, file: "—",
+              details: "Step #{step_id} failed: #{String.slice(inspect(reason), 0, 200)}"}]
+            Process.put(:step_findings, error_findings)
 
-              retry_findings = step_findings ++ [%{type: :warning, file: "—",
-                details: "Step #{step_id} failed (attempt #{retry_count + 1}), retrying: #{String.slice(inspect(reason), 0, 100)}"}]
-              Process.put(:step_findings, retry_findings)
-              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
-                "Retry #{retry_count + 1}/#{@max_step_retries + 1}"))
+            error_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
+            Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+              "Error: #{String.slice(inspect(reason), 0, 80)}"))
 
-              # Show step as :error so GUI displays Retry/Skip buttons during wait
+            if speed == :stopped do
+              # Step mode (manual): halt immediately, show Retry/Skip buttons.
+              # User decides what to do next.
+              Logger.error("Step #{step_id} failed in step mode — halting for user decision: #{inspect(reason)}")
+
               broadcast_step_update(ag_state, %{
                 phase: phase,
-                status: :step_mode,
+                status: :step_error,
                 steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
-                findings: retry_findings,
-                step_results: step_context
+                findings: error_findings,
+                step_results: step_context,
+                error_step: step_id
               })
 
-              Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
               {:noreply, state}
             else
-              Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
-              error_findings = step_findings ++ [%{type: :error, file: "—", details: "Step #{step_id} failed after #{retry_count + 1} attempts (skipped): #{String.slice(inspect(reason), 0, 200)}"}]
-              error_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+              # Walk/Run mode: auto-retry up to max, then skip and continue
+              if retry_count < @max_step_retries do
+                Process.put(retry_key, retry_count + 1)
+                Logger.warning("Step #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
 
-              maybe_persist_step(phase, step_id, step_index, error_result, error_findings)
-              Process.put(:step_findings, error_findings)
-              new_context = Map.put(step_context, step_id, error_result)
-              Process.put(:step_context, new_context)
-              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+                Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                  "Retry #{retry_count + 1}/#{@max_step_retries + 1}"))
 
-              # Advance past the failed step instead of halting
-              new_index = step_index + 1
-              Process.put(:step_index, new_index)
-
-              if new_index >= length(step_queue) do
-                Logger.info("All steps complete (#{step_id} was skipped) — #{length(error_findings)} total findings.")
-                broadcast_step_update(ag_state, %{
-                  phase: phase,
-                  status: :reviewing_findings,
-                  steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
-                  findings: error_findings,
-                  step_results: new_context
-                })
-                maybe_schedule_slow_run_advance()
-              else
-                next_step_id = Enum.at(step_queue, new_index)
-                Logger.info("Skipped #{step_id}, advancing to: #{next_step_id}")
                 broadcast_step_update(ag_state, %{
                   phase: phase,
                   status: :step_mode,
-                  steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                  steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
                   findings: error_findings,
-                  step_results: new_context
+                  step_results: step_context
                 })
-                maybe_schedule_slow_run_advance()
-              end
 
-              {:noreply, state}
+                Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
+                {:noreply, state}
+              else
+                Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
+                skip_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+
+                maybe_persist_step(phase, step_id, step_index, skip_result, error_findings)
+                new_context = Map.put(step_context, step_id, skip_result)
+                Process.put(:step_context, new_context)
+                Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+
+                # Advance past the failed step
+                new_index = step_index + 1
+                Process.put(:step_index, new_index)
+
+                if new_index >= length(step_queue) do
+                  Logger.info("All steps complete (#{step_id} was skipped) — #{length(error_findings)} total findings.")
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :reviewing_findings,
+                    steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                    findings: error_findings,
+                    step_results: new_context
+                  })
+                  maybe_schedule_slow_run_advance()
+                else
+                  next_step_id = Enum.at(step_queue, new_index)
+                  Logger.info("Skipped #{step_id}, advancing to: #{next_step_id}")
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :step_mode,
+                    steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
+                    findings: error_findings,
+                    step_results: new_context
+                  })
+                  maybe_schedule_slow_run_advance()
+                end
+
+                {:noreply, state}
+              end
             end
 
           success ->
@@ -1977,10 +2006,10 @@ defmodule Memelex.Agents.Behaviour do
             else
               should_auto_continue?(ag_state, phase)
             end
+            Logger.info("FINALIZE DECISION: should_continue=#{should_continue}, slow_run=#{Process.get(:slow_run, false)}, speed=#{get_agent_speed()}, next=#{next}")
             cond do
               should_continue -> schedule_work_loop(nil, next)
               Process.get(:slow_run, false) ->
-                # At cycle boundary (next phase is perceive), respect cooldown before continuing
                 cooldown = get_cycle_cooldown()
                 if next == :perceive and cooldown > 0 do
                   Logger.info("Cycle cooldown: waiting #{div(cooldown, 60_000)} minutes before next cycle")
@@ -2055,6 +2084,7 @@ defmodule Memelex.Agents.Behaviour do
 
         step_specs |> Enum.with_index() |> Enum.map(fn {s, i} ->
           status = cond do
+            i < current_index and (Map.get(summaries, s.id) || "") |> String.starts_with?("Skipped") -> :skipped
             i < current_index and Map.get(summaries, s.id) == "(skipped)" -> :skipped
             i < current_index -> :complete
             i == current_index and parent_id != nil and s.id == parent_id -> :expanded
@@ -2485,7 +2515,7 @@ defmodule Memelex.Agents.Behaviour do
 
           case Quicksilver.LlmEngine.complete(
             [%{role: "user", content: prompt}],
-            backend: :claude_cli, max_tokens: 200
+            backend: :claude_cli_server, max_tokens: 200
           ) do
             {:ok, summary} ->
               GenServer.cast(agent_pid, {:update_history_summary, phase, String.trim(summary)})
@@ -2741,7 +2771,7 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def default_llm_backend, do: :claude_cli
+      def default_llm_backend, do: :claude_cli_server
 
       @doc "Default config values. Override in agent to set per-phase models, backends, etc."
       def default_config, do: %{}
@@ -2805,9 +2835,18 @@ defmodule Memelex.Agents.Behaviour do
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
         opts = Keyword.put_new(opts, :timeout, timeout)
+        # Auto-inject stream callback from process dict if not already set
+        opts = case Keyword.fetch(opts, :stream_callback) do
+          {:ok, _} -> opts
+          :error ->
+            case Process.get(:step_stream_callback) do
+              nil -> opts
+              cb -> Keyword.put(opts, :stream_callback, cb)
+            end
+        end
 
         # Pre-flight probe for Claude CLI — cached for 60s
-        if backend == :claude_cli do
+        if backend in [:claude_cli, :claude_cli_server] do
           case cached_probe() do
             :ok ->
               {messages, opts} = maybe_inject_system_message(messages, opts, backend)
@@ -2873,7 +2912,18 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
-        Logger.info("[LLM] #{phase} → #{backend} (no tools) direct")
+        # Auto-inject stream callback from process dict if not already set.
+        # Step execution puts the callback in :step_stream_callback — wire it
+        # through so execute_step callers get streaming for free.
+        opts = case Keyword.fetch(opts, :stream_callback) do
+          {:ok, _} -> opts
+          :error ->
+            case Process.get(:step_stream_callback) do
+              nil -> opts
+              cb -> Keyword.put(opts, :stream_callback, cb)
+            end
+        end
+        Logger.info("[LLM] #{phase} → #{backend} (stream=#{Keyword.has_key?(opts, :stream_callback)}) direct")
         {messages, opts} = maybe_inject_system_message(messages, opts, backend)
         Quicksilver.LlmEngine.complete(messages, opts)
       end
@@ -2887,7 +2937,7 @@ defmodule Memelex.Agents.Behaviour do
         # For non-CLI backends with native tool support: route through Conversation
         # which handles the tool-calling loop. CLI backends handle tools internally.
         has_tools? = Keyword.has_key?(opts, :allowed_tools) or Keyword.has_key?(opts, :tools)
-        native? = backend != :claude_cli and has_tools? and
+        native? = backend not in [:claude_cli, :claude_cli_server] and has_tools? and
           backend_supports_native_tools?(backend)
 
         tool_count = case Keyword.get(opts, :allowed_tools) do
@@ -3003,8 +3053,9 @@ defmodule Memelex.Agents.Behaviour do
         Quicksilver.Conversation.send(conv, user_message)
       end
 
-      # For non-CLI backends, convert :system_prompt option into a leading system message
+      # CLI backends handle system prompts natively — no injection needed
       defp maybe_inject_system_message(messages, opts, :claude_cli), do: {messages, opts}
+      defp maybe_inject_system_message(messages, opts, :claude_cli_server), do: {messages, opts}
       defp maybe_inject_system_message(messages, opts, _backend) do
         case Keyword.pop(opts, :system_prompt) do
           {nil, opts} -> {messages, opts}
@@ -3018,6 +3069,7 @@ defmodule Memelex.Agents.Behaviour do
       # Strip CLI-specific options for non-CLI backends and apply sensible defaults.
       # Local LLMs are much slower — enforce generous minimum timeout.
       defp sanitize_opts_for_backend(opts, :claude_cli), do: opts
+      defp sanitize_opts_for_backend(opts, :claude_cli_server), do: opts
       defp sanitize_opts_for_backend(opts, _backend) do
         opts = Keyword.drop(opts, @cli_only_keys)
 

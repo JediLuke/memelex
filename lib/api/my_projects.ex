@@ -82,6 +82,7 @@ defmodule Memelex.My.Projects do
         priority: Map.get(p, :priority, :normal),
         budget: Map.get(p, :budget),
         cycles_consumed: Map.get(p, :cycles_consumed, 0),
+        lead: Map.get(p, :lead),
         done_when: Map.get(p, :done_when, []),
         not_doing: Map.get(p, :not_doing, []),
         task_count: length(Map.get(p, :tasks, [])),

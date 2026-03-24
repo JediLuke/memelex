@@ -169,30 +169,43 @@ defmodule Memelex.Utils.EnviroTools do
 
   def deactivate(nil) do
     Logger.warning("cannot deactivate Memex, as there was no active environment...")
+    {:error, :no_active_memex}
   end
 
   def deactivate(%{name: memex_name}) when is_binary(memex_name) do
-    Logger.warning("de-activating #{memex_name}...")
+    Logger.info("De-activating memex: #{memex_name}...")
 
-    Registry.lookup(Memelex.EnviroRegistry, {Memelex.Environment.TreeTopSuprvsr, memex_name})
-    |> case do
-      [{pid, _value}] when is_pid(pid) ->
-        :ok = DynamicSupervisor.stop(pid)
-
-        # reset Application config
-        Application.put_env(:memelex, :environment, nil)
-
-        Logger.info("Memex environment shutdown complete.")
-        :ok
-
-      [] ->
-        Logger.warning(
-          "failed to shut down the memex, could not find an Environment process named `#{memex_name}`"
-        )
-
-        Application.put_env(:memelex, :environment, nil)
-        # {:ok, %{}}
-        :ok
+    # Stop all active agents first
+    try do
+      for agent <- Memelex.My.Agents.all() do
+        if agent.data && agent.data.status == :active do
+          case Memelex.My.Agents.deactivate(agent) do
+            :ok -> Logger.info("Stopped agent: #{agent.data.name}")
+            _ -> :ok
+          end
+        end
+      end
+    rescue
+      _ -> :ok
+    catch
+      :exit, _ -> :ok
     end
+
+    # Stop the environment process tree via EnvironmentSupervisor.
+    # start_env starts children under Memelex.App.EnvironmentSupervisor,
+    # so that's where we terminate them.
+    for {_, child_pid, _, _} <- DynamicSupervisor.which_children(Memelex.App.EnvironmentSupervisor) do
+      DynamicSupervisor.terminate_child(Memelex.App.EnvironmentSupervisor, child_pid)
+    end
+
+    # Clear application config
+    Application.put_env(:memelex, :environment, nil)
+    Application.put_env(:memelex, :active?, false)
+
+    # Broadcast so GUI can react
+    Memelex.Fluxus.event({:memex_closed, memex_name})
+
+    Logger.info("Memex '#{memex_name}' deactivated.")
+    :ok
   end
 end
