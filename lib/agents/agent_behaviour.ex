@@ -649,6 +649,110 @@ defmodule Memelex.Agents.Behaviour do
       @max_rate_limit_retries 2
       @rate_limit_base_delay_ms 60_000  # 1 minute base, doubles each retry
 
+      # ── Sanity Check (local LLM review of step results) ──
+      #
+      # After a step returns {:ok, data}, we optionally pass it through a local
+      # llama.cpp model to catch "suggestion-not-execution" and other false positives.
+      # The local model is free (GPU), fast (<1s), and doesn't use API quota.
+      #
+      # Enable per-agent via config: %{"sanity_check" => true}
+      # Override per-agent by implementing sanity_check_enabled?/0
+
+      @sanity_check_prompt """
+      You are a quality reviewer for an AI agent pipeline. An agent just completed a step and returned a result. Your job is to determine if the work was ACTUALLY DONE or merely SUGGESTED/DESCRIBED.
+
+      Step ID: {{step_id}}
+
+      Result returned:
+      {{result}}
+
+      Rules:
+      - PASS if the result shows evidence of actual execution (test output, file changes, API responses, screenshots taken, concrete data returned)
+      - FAIL if the result just describes/suggests what SHOULD be done, or says "I recommend..." / "You should..." / "suggestion" without doing it
+      - FAIL if status is "suggestion" or the result is just a plan/description with no execution evidence
+      - When in doubt, PASS — false negatives are worse than false positives
+
+      IMPORTANT: Do NOT use <think> tags. Respond directly with exactly one line: PASS or FAIL: <brief reason>
+      """
+
+      def sanity_check_enabled? do
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} ->
+            Map.get(config || %{}, "sanity_check", false)
+          _ -> false
+        end
+      end
+      defoverridable sanity_check_enabled?: 0
+
+      defp run_sanity_check(step_id, result) do
+        if sanity_check_enabled?() do
+          result_str = inspect(result, limit: 1000, printable_limit: 2000)
+
+          prompt = @sanity_check_prompt
+            |> String.replace("{{step_id}}", to_string(step_id))
+            |> String.replace("{{result}}", result_str)
+
+          # Call llama.cpp directly via HTTP — the backend's strip_thinking_tags
+          # discards reasoning_content, and Qwen3.5 needs ~300 thinking tokens
+          # before producing visible output, so we need max_tokens high enough.
+          llama_port = Application.get_env(:quicksilver, Quicksilver.LlmEngine.Backends.LlamaCpp, [])
+                       |> Keyword.get(:port, 8080)
+          payload = Jason.encode!(%{
+            "messages" => [%{"role" => "user", "content" => prompt}],
+            "max_tokens" => 500,
+            "temperature" => 0.1
+          })
+
+          case Req.post("http://127.0.0.1:#{llama_port}/v1/chat/completions",
+                 body: payload, headers: [{"content-type", "application/json"}],
+                 receive_timeout: 30_000) do
+            {:ok, %{status: 200, body: body}} ->
+              msg = get_in(body, ["choices", Access.at(0), "message"]) || %{}
+              content = String.trim(msg["content"] || "")
+              reasoning = String.trim(msg["reasoning_content"] || "")
+
+              # Qwen3.5 puts thinking in reasoning_content, answer in content.
+              # If content is empty (ran out of tokens), fall back to reasoning.
+              text = if content != "", do: content, else: reasoning
+
+              {verdict, reason} = cond do
+                text == "" ->
+                  {:fail, "empty response from reviewer"}
+                String.starts_with?(String.upcase(text), "PASS") ->
+                  {:pass, ""}
+                String.starts_with?(String.upcase(text), "FAIL") ->
+                  {:fail, String.slice(text, 0, 200)}
+                # Content doesn't start with PASS/FAIL — check if reasoning has a verdict
+                String.contains?(String.upcase(reasoning), "FAIL") and not String.contains?(String.upcase(reasoning), "PASS") ->
+                  last_line = reasoning |> String.split("\n") |> Enum.reject(&(&1 == "")) |> List.last() || "no reason"
+                  {:fail, String.slice(last_line, 0, 200)}
+                true ->
+                  # Ambiguous — pass through (false negatives worse than false positives)
+                  {:pass, ""}
+              end
+
+              case verdict do
+                :pass ->
+                  Logger.info("Sanity check PASSED for #{step_id}")
+                  :pass
+                :fail ->
+                  Logger.warning("Sanity check FAILED for #{step_id}: #{reason}")
+                  {:fail, reason}
+              end
+
+            {:ok, %{status: status}} ->
+              Logger.warning("Sanity check HTTP #{status} for #{step_id} — passing through")
+              :pass
+
+            {:error, reason} ->
+              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — passing through")
+              :pass
+          end
+        else
+          :pass
+        end
+      end
+
       defp record_phase_success(phase) do
         Process.put({:consecutive_failures, phase}, 0)
       end
@@ -1127,6 +1231,16 @@ defmodule Memelex.Agents.Behaviour do
                 {data, []}
             end
 
+            # Sanity check: local LLM reviews the result for false positives
+            case run_sanity_check(step_id, step_result) do
+              {:fail, review} ->
+                # Convert to error — existing retry logic handles it
+                handle_step_task_result(
+                  {:error, "Sanity check failed: #{review}"},
+                  meta, state)
+
+              :pass ->
+
             for f <- new_findings do
               Logger.info("  #{f.type}: #{f.details}")
             end
@@ -1171,6 +1285,8 @@ defmodule Memelex.Agents.Behaviour do
               maybe_schedule_slow_run_advance()
               {:noreply, state}
             end
+
+            end # case run_sanity_check :pass
         end
       end
 
@@ -1505,6 +1621,15 @@ defmodule Memelex.Agents.Behaviour do
                 {data, []}
             end
 
+            # Sanity check: local LLM reviews the result for false positives
+            case run_sanity_check(step_id, substep_result) do
+              {:fail, review} ->
+                handle_substep_task_result(
+                  {:error, "Sanity check failed: #{review}"},
+                  meta, state)
+
+              :pass ->
+
             for f <- new_findings do
               Logger.info("  #{f.type}: #{f.details}")
             end
@@ -1584,6 +1709,8 @@ defmodule Memelex.Agents.Behaviour do
               maybe_schedule_slow_run_advance()
               {:noreply, state}
             end
+
+            end # case run_sanity_check :pass (substep)
         end
       end
 
