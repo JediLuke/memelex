@@ -1880,6 +1880,36 @@ defmodule Memelex.Agents.Behaviour do
         {:noreply, state}
       end
 
+      # Force full replan: delete all plan files and go to plan phase.
+      # This triggers the full executive → strategic → tactical cascade.
+      def handle_cast(:force_replan, %Memelex.TidBit{data: %Agent{status: :active} = ag_state} = state) do
+        Logger.info("Force replan requested — deleting plan files and entering plan phase")
+        kill_running_step_task()
+        clear_step_state()
+
+        # Delete plan files so decide_plan_strategy triggers full cascade.
+        # Agents define their own plan paths — use wildcard on the log dir.
+        case step_log_dir() do
+          nil -> :ok
+          dir ->
+            base = Path.dirname(dir)
+            for pattern <- ["executive_plan*.md", "strategic_plan*.md", "tactical_plan*.md"] do
+              Path.wildcard(Path.join(base, pattern))
+              |> Enum.each(&File.rm/1)
+            end
+            Logger.info("Deleted plan files from #{base}")
+        end
+
+        agent_state = %{ag_state | loop_phase: :plan}
+        {:ok, new_state} = save_state(agent_state)
+        {:noreply, new_state}
+      end
+
+      def handle_cast(:force_replan, state) do
+        Logger.debug("#{__MODULE__} received :force_replan but agent is not active")
+        {:noreply, state}
+      end
+
       def handle_cast(:skip_phase, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
         next = next_phase(phase)
         Logger.info("Skipping phase #{phase} → #{next}")
