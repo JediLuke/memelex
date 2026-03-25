@@ -232,11 +232,40 @@ defmodule Memelex.Agents.Behaviour do
 
       # ── New execution model: Step/Walk/Run/Pause ──
 
-      # Pause: stop auto-advancing after current step finishes
-      def handle_cast(:pause, %Memelex.TidBit{} = t_state) do
-        Logger.info("#{__MODULE__} execution: PAUSE")
+      # Pause: HARD STOP — kill in-flight LLM call, mark step as paused, stop immediately.
+      # This is not "finish current work then stop" — it's an immediate halt.
+      def handle_cast(:pause, %Memelex.TidBit{data: %Agent{} = ag_state} = t_state) do
+        Logger.info("#{__MODULE__} execution: HARD PAUSE")
         Process.put(:execution_status, :paused)
         Process.put(:slow_run, false)
+
+        # Kill any running step task immediately
+        was_running = Process.get(:step_running_task) != nil
+        kill_running_step_task()
+
+        # If a step was running, broadcast it as :paused so the GUI shows the right state
+        if was_running do
+          step_queue = Process.get(:step_queue, [])
+          step_index = Process.get(:step_index, 0)
+          step_specs = Process.get(:step_specs, [])
+          step_findings = Process.get(:step_findings, [])
+          step_context = Process.get(:step_context, %{})
+          phase = Process.get(:step_phase) || ag_state.loop_phase
+
+          current_id = if step_queue != [], do: Enum.at(step_queue, step_index)
+          Logger.info("#{__MODULE__} paused mid-step: #{current_id}")
+
+          # Broadcast with the current step shown as :awaiting (ready to resume)
+          broadcast_step_update(ag_state, %{
+            phase: phase,
+            status: :step_mode,
+            steps: build_step_broadcast(step_specs, step_index,
+              summaries: Process.get(:step_summaries, %{})),
+            findings: step_findings,
+            step_results: step_context
+          })
+        end
+
         # Persist to config
         config = Map.put(t_state.data.config || %{}, "speed", "stopped")
         {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: config})
@@ -1717,6 +1746,67 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def handle_cast({:skip_step, _step_id}, state), do: {:noreply, state}
+
+      # Restart from step: rewind to a previous step, clearing everything after it.
+      # The step at the target index becomes :awaiting, all subsequent steps reset to :pending.
+      # Context/findings/summaries for the target step and after are cleared.
+      def handle_cast({:restart_from_step, target_step_id}, %Memelex.TidBit{data: %Agent{status: :active} = ag_state} = state) do
+        step_queue = Process.get(:step_queue, [])
+        step_specs = Process.get(:step_specs, [])
+        phase = Process.get(:step_phase) || ag_state.loop_phase
+
+        target_index = Enum.find_index(step_queue, &(&1 == target_step_id))
+
+        if target_index == nil do
+          Logger.warning("restart_from_step: #{target_step_id} not found in step queue")
+          {:noreply, state}
+        else
+          # Kill any running task
+          kill_running_step_task()
+
+          # Clear substep state if we're rewinding past a substep parent
+          if Process.get(:substep_parent_id) do
+            Process.delete(:substep_parent_id)
+            Process.delete(:substep_queue)
+            Process.delete(:substep_specs)
+            Process.delete(:substep_index)
+            Process.delete(:substep_context)
+            Process.delete(:substep_findings)
+            Process.delete(:completed_substeps_info)
+          end
+
+          # Clear context/summaries/timings for target step and everything after
+          steps_to_clear = Enum.drop(step_queue, target_index)
+          step_context = Process.get(:step_context, %{})
+          step_summaries = Process.get(:step_summaries, %{})
+          step_timings = Process.get(:step_timings, %{})
+
+          new_context = Map.drop(step_context, steps_to_clear)
+          new_summaries = Map.drop(step_summaries, steps_to_clear)
+          new_timings = Map.drop(step_timings, steps_to_clear)
+
+          # Reset findings to only include findings from steps before target
+          # (we can't easily separate per-step findings from the flat list, so keep all)
+
+          Process.put(:step_index, target_index)
+          Process.put(:step_context, new_context)
+          Process.put(:step_summaries, new_summaries)
+          Process.put(:step_timings, new_timings)
+
+          Logger.info("Restarting from step #{target_index}: #{target_step_id} (cleared #{length(steps_to_clear)} steps)")
+
+          # Broadcast — target step is :awaiting, everything after is :pending
+          broadcast_step_update(ag_state, %{
+            phase: phase,
+            status: :step_mode,
+            steps: build_step_broadcast(step_specs, target_index, summaries: new_summaries),
+            findings: Process.get(:step_findings, []),
+            step_results: new_context
+          })
+
+          {:noreply, state}
+        end
+      end
 
       # Finish phase: called after user reviews findings
       def handle_cast(:finish_phase, %Memelex.TidBit{data: %Agent{status: :active, loop_phase: phase} = ag_state} = state) do
