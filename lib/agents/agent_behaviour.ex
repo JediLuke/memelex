@@ -348,6 +348,14 @@ defmodule Memelex.Agents.Behaviour do
         {:reply, progress, state}
       end
 
+      def handle_call(:get_step_queue, _from, state) do
+        {:reply, Process.get(:step_queue), state}
+      end
+
+      def handle_call(:get_step_index, _from, state) do
+        {:reply, Process.get(:step_index), state}
+      end
+
       # ── Goal CRUD (works from IEx, no step context needed) ──
 
       def handle_call(:get_goals, _from, %Memelex.TidBit{data: %Agent{goals: goals}} = state) do
@@ -1182,40 +1190,31 @@ defmodule Memelex.Agents.Behaviour do
                 Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
                 {:noreply, state}
               else
-                Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
-                skip_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+                # Halt the agent — don't skip and continue. The user must decide.
+                Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — halting agent: #{inspect(reason)}")
 
-                maybe_persist_step(phase, step_id, step_index, skip_result, error_findings)
-                new_context = Map.put(step_context, step_id, skip_result)
-                Process.put(:step_context, new_context)
-                Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+                error_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
+                maybe_persist_step(phase, step_id, step_index, error_result, error_findings)
+                Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                  "HALTED (failed #{retry_count + 1}x)"))
 
-                # Advance past the failed step
-                new_index = step_index + 1
-                Process.put(:step_index, new_index)
-
-                if new_index >= length(step_queue) do
-                  Logger.info("All steps complete (#{step_id} was skipped) — #{length(error_findings)} total findings.")
-                  broadcast_step_update(ag_state, %{
-                    phase: phase,
-                    status: :reviewing_findings,
-                    steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
-                    findings: error_findings,
-                    step_results: new_context
-                  })
-                  maybe_schedule_slow_run_advance()
-                else
-                  next_step_id = Enum.at(step_queue, new_index)
-                  Logger.info("Skipped #{step_id}, advancing to: #{next_step_id}")
-                  broadcast_step_update(ag_state, %{
-                    phase: phase,
-                    status: :step_mode,
-                    steps: build_step_broadcast(step_specs, new_index, summaries: Process.get(:step_summaries, %{})),
-                    findings: error_findings,
-                    step_results: new_context
-                  })
-                  maybe_schedule_slow_run_advance()
+                # Stop the agent speed so it doesn't keep cycling
+                case tidbit() do
+                  %Memelex.TidBit{data: %Agent{config: config}} = t ->
+                    new_config = Map.put(config || %{}, "speed", "stopped")
+                    Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+                  _ -> :ok
                 end
+                Process.put(:slow_run, false)
+
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :step_error,
+                  steps: build_step_broadcast(step_specs, step_index, error: true, summaries: Process.get(:step_summaries, %{})),
+                  findings: error_findings,
+                  step_results: step_context,
+                  error_step: step_id
+                })
 
                 {:noreply, state}
               end
@@ -1540,73 +1539,38 @@ defmodule Memelex.Agents.Behaviour do
               Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
               {:noreply, state}
             else
-              Logger.error("Substep #{step_id} failed after #{retry_count + 1} attempts — skipping: #{inspect(reason)}")
-              error_findings = step_findings ++ [%{type: :error, file: "—", details: "Substep #{step_id} failed after #{retry_count + 1} attempts (skipped): #{String.slice(inspect(reason), 0, 200)}"}]
-              error_result = %{status: :skipped, error: inspect(reason), attempts: retry_count + 1}
+              # Halt the agent — don't skip and continue. The user must decide.
+              Logger.error("Substep #{step_id} failed after #{retry_count + 1} attempts — halting agent: #{inspect(reason)}")
+
+              error_findings = step_findings ++ [%{type: :error, file: "—",
+                details: "Substep #{step_id} failed after #{retry_count + 1} attempts (halted): #{String.slice(inspect(reason), 0, 200)}"}]
+              error_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
 
               maybe_persist_step(phase, step_id, substep_index, error_result, error_findings)
               Process.put(:step_findings, error_findings)
-              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id, "Skipped (failed #{retry_count + 1}x)"))
+              Process.put(:step_summaries, Map.put(Process.get(:step_summaries, %{}), step_id,
+                "HALTED (failed #{retry_count + 1}x)"))
 
-              new_substep_ctx = Map.put(substep_context, step_id, error_result)
-              Process.put(:substep_context, new_substep_ctx)
-
-              # Advance past the failed substep instead of halting
-              new_substep_index = substep_index + 1
-              Process.put(:substep_index, new_substep_index)
-              new_top_context = Map.put(step_context, parent_id, new_substep_ctx)
-              Process.put(:step_context, new_top_context)
-
-              if new_substep_index >= length(substep_queue) do
-                Logger.info("All substeps of #{parent_id} complete (#{step_id} was skipped)")
-
-                # Preserve substep specs for post-completion browsing
-                completed_subs = Process.get(:completed_substeps_info, %{})
-                Process.put(:completed_substeps_info, Map.put(completed_subs, parent_id, substep_specs))
-
-                Process.delete(:substep_parent_id)
-                Process.delete(:substep_queue)
-                Process.delete(:substep_specs)
-                Process.delete(:substep_index)
-                Process.delete(:substep_context)
-                Process.delete(:substep_findings)
-
-                new_top_index = step_index + 1
-                Process.put(:step_index, new_top_index)
-
-                if new_top_index >= length(step_queue) do
-                  broadcast_step_update(ag_state, %{
-                    phase: phase,
-                    status: :reviewing_findings,
-                    steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
-                    findings: error_findings,
-                    step_results: new_top_context
-                  })
-                  maybe_schedule_slow_run_advance()
-                else
-                  broadcast_step_update(ag_state, %{
-                    phase: phase,
-                    status: :step_mode,
-                    steps: build_step_broadcast(step_specs, new_top_index, summaries: Process.get(:step_summaries, %{})),
-                    findings: error_findings,
-                    step_results: new_top_context
-                  })
-                  maybe_schedule_slow_run_advance()
-                end
-              else
-                next_substep_id = Enum.at(substep_queue, new_substep_index)
-                Logger.info("Skipped substep #{step_id}, advancing to: #{next_substep_id}")
-                broadcast_step_update(ag_state, %{
-                  phase: phase,
-                  status: :step_mode,
-                  steps: build_step_broadcast(step_specs, step_index,
-                    parent_id: parent_id, substep_specs: substep_specs,
-                    substep_index: new_substep_index, summaries: Process.get(:step_summaries, %{})),
-                  findings: error_findings,
-                  step_results: new_top_context
-                })
-                maybe_schedule_slow_run_advance()
+              # Stop the agent speed so it doesn't keep cycling
+              case tidbit() do
+                %Memelex.TidBit{data: %Agent{config: config}} = t ->
+                  new_config = Map.put(config || %{}, "speed", "stopped")
+                  Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+                _ -> :ok
               end
+              Process.put(:slow_run, false)
+
+              broadcast_step_update(ag_state, %{
+                phase: phase,
+                status: :step_error,
+                steps: build_step_broadcast(step_specs, step_index,
+                  parent_id: parent_id, substep_specs: substep_specs,
+                  substep_index: substep_index, error: true,
+                  summaries: Process.get(:step_summaries, %{})),
+                findings: error_findings,
+                step_results: step_context,
+                error_step: step_id
+              })
 
               {:noreply, state}
             end
@@ -1756,10 +1720,11 @@ defmodule Memelex.Agents.Behaviour do
               Logger.info("Slow-run: auto-approving step #{next_id}")
               handle_cast({:approve_step, next_id}, state)
 
-            # All steps done, reviewing findings — auto-finish
+            # All steps done, reviewing findings — pause for user to inspect, then click Finish
             step_queue != nil and step_index != nil and step_index >= length(step_queue) ->
-              Logger.info("Slow-run: auto-finishing phase")
-              handle_cast(:finish_phase, state)
+              Logger.info("All steps done — pausing for review (click Finish to proceed)")
+              Process.put(:slow_run, false)
+              {:noreply, state}
 
             # Not in step mode yet — nudge to enter step mode, then schedule next advance
             step_queue == nil ->
@@ -2762,7 +2727,7 @@ defmodule Memelex.Agents.Behaviour do
 
           case Quicksilver.LlmEngine.complete(
             [%{role: "user", content: prompt}],
-            backend: :claude_cli_server, max_tokens: 200
+            backend: :llama_cpp, max_tokens: 500
           ) do
             {:ok, summary} ->
               GenServer.cast(agent_pid, {:update_history_summary, phase, String.trim(summary)})
