@@ -2771,7 +2771,9 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      def default_llm_backend, do: :claude_cli_server
+      def default_llm_backend do
+        Application.get_env(:merlinex, :agent_llm_backend, :claude_cli)
+      end
 
       @doc "Default config values. Override in agent to set per-phase models, backends, etc."
       def default_config, do: %{}
@@ -2933,6 +2935,15 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        # Auto-inject stream callback from process dict if not already set
+        opts = case Keyword.fetch(opts, :stream_callback) do
+          {:ok, _} -> opts
+          :error ->
+            case Process.get(:step_stream_callback) do
+              nil -> opts
+              cb -> Keyword.put(opts, :stream_callback, cb)
+            end
+        end
 
         # For non-CLI backends with native tool support: route through Conversation
         # which handles the tool-calling loop. CLI backends handle tools internally.
