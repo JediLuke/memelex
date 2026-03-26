@@ -27,6 +27,7 @@ defmodule Memelex.WikiServer do
     {:ok, tidbit_list} = do_load_wiki(state)
 
     Logger.info("#{Enum.count(tidbit_list)} TidBits loaded from the Wiki file.")
+    Memelex.Fluxus.event({:wiki_loaded, Enum.count(tidbit_list)})
     {:noreply, state |> Map.merge(%{wiki: tidbit_list})}
   end
 
@@ -131,7 +132,7 @@ defmodule Memelex.WikiServer do
 
       {:error, reason} ->
         Logger.error("#{__MODULE__} failed to save TidBit. #{inspect(reason)}")
-        {:reply, :error, state}
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -142,7 +143,7 @@ defmodule Memelex.WikiServer do
 
       {:error, reason} ->
         Logger.error("#{__MODULE__} failed to modify TidBit. #{inspect(reason)}")
-        {:reply, :error, state}
+        {:reply, {:error, reason}, state}
     end
   end
 

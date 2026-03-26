@@ -35,6 +35,7 @@ defmodule Memelex.EventListener do
   # Events that are passed up to a parent app (Merlinex/Flamelex) rather than handled here
   @ignored_events [
     :loaded_memex,
+    :wiki_loaded,
     :open_tidbit,
     :open_text_snippet,
     :open_in_editor,

@@ -45,6 +45,7 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           work_collection_uuid: String.t() | nil
         }
 
+  @derive Jason.Encoder
   use StructAccess
   require Logger
 

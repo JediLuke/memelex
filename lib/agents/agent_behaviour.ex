@@ -676,8 +676,9 @@ defmodule Memelex.Agents.Behaviour do
 
       Rules:
       - PASS if the result shows evidence of actual execution (test output, file changes, API responses, screenshots taken, concrete data returned)
-      - FAIL if the result just describes/suggests what SHOULD be done, or says "I recommend..." / "You should..." / "suggestion" without doing it
-      - FAIL if status is "suggestion" or the result is just a plan/description with no execution evidence
+      - PASS if the step is a planning, review, or preparation step (e.g., "review_plan", "prepare_action_plan", "update_tactical_plan", "check_user_chat") and the result is a plan, task list, review summary, or assessment — producing plans IS the work for these steps
+      - FAIL if the step is an execution step (e.g., "execute_tasks", "commit_changes", "run_tests") and the result just describes/suggests what SHOULD be done without evidence of execution
+      - FAIL if status is "suggestion" on an execution step
       - When in doubt, PASS — false negatives are worse than false positives
 
       IMPORTANT: Do NOT use <think> tags. Respond directly with exactly one line: PASS or FAIL: <brief reason>
@@ -698,57 +699,33 @@ defmodule Memelex.Agents.Behaviour do
             |> String.replace("{{step_id}}", to_string(step_id))
             |> String.replace("{{result}}", result_str)
 
-          # Call llama.cpp directly via HTTP — the backend's strip_thinking_tags
-          # discards reasoning_content, and Qwen3.5 needs ~300 thinking tokens
-          # before producing visible output, so we need max_tokens high enough.
-          llama_port = Application.get_env(:quicksilver, Quicksilver.LlmEngine.Backends.LlamaCpp, [])
-                       |> Keyword.get(:port, 8080)
-          payload = Jason.encode!(%{
-            "messages" => [%{"role" => "user", "content" => prompt}],
-            "max_tokens" => 5000,
-            "temperature" => 0.1
-          })
-
-          case Req.post("http://127.0.0.1:#{llama_port}/v1/chat/completions",
-                 body: payload, headers: [{"content-type", "application/json"}],
-                 receive_timeout: 120_000) do
-            {:ok, %{status: 200, body: body}} ->
-              msg = get_in(body, ["choices", Access.at(0), "message"]) || %{}
-              content = String.trim(msg["content"] || "")
-              reasoning = String.trim(msg["reasoning_content"] || "")
-
-              # Qwen3.5 puts thinking in reasoning_content, answer in content.
-              # If content is empty (ran out of tokens), fall back to reasoning.
-              text = if content != "", do: content, else: reasoning
+          case Quicksilver.LlmEngine.complete(
+            [%{role: "user", content: prompt}],
+            backend: default_llm_backend(), profile: "reviewer", max_tokens: 500, timeout: 120_000
+          ) do
+            {:ok, text} ->
+              text = String.trim(text)
 
               {verdict, reason} = cond do
                 String.starts_with?(String.upcase(text), "PASS") ->
                   {:pass, String.slice(text, 0, 200)}
                 String.starts_with?(String.upcase(text), "FAIL") ->
                   {:fail, String.slice(text, 0, 200)}
-                # Check reasoning for explicit PASS (content might be empty due to token limit)
-                content == "" and String.contains?(String.upcase(reasoning), "PASS") and not String.contains?(String.upcase(reasoning), "FAIL") ->
-                  {:pass, "verdict from reasoning"}
-                # Default: if we can't find an explicit PASS, fail as inconclusive
                 true ->
-                  {:fail, "inconclusive — no explicit PASS found (content: #{String.slice(text, 0, 80)})"}
+                  {:fail, "inconclusive — no explicit PASS found (response: #{String.slice(text, 0, 80)})"}
               end
 
               case verdict do
                 :pass ->
-                  Logger.info("Sanity check PASSED for #{step_id}: #{String.slice(content, 0, 150)}")
+                  Logger.info("Sanity check PASSED for #{step_id}: #{String.slice(text, 0, 150)}")
                   :pass
                 :fail ->
                   Logger.warning("Sanity check FAILED for #{step_id}: #{reason}")
                   {:fail, reason}
               end
 
-            {:ok, %{status: status}} ->
-              Logger.warning("Sanity check HTTP #{status} for #{step_id} — failing (non-200)")
-              {:fail, "sanity check HTTP #{status}"}
-
             {:error, reason} ->
-              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — failing (infra error)")
+              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — failing")
               {:fail, "sanity check unavailable: #{inspect(reason)}"}
           end
         else
@@ -2722,11 +2699,14 @@ defmodule Memelex.Agents.Behaviour do
 
           case Quicksilver.LlmEngine.complete(
             [%{role: "user", content: prompt}],
-            backend: :llama_cpp, max_tokens: 500
+            backend: default_llm_backend(), profile: "reviewer", max_tokens: 500, timeout: 60_000
           ) do
-            {:ok, summary} ->
+            {:ok, summary} when summary != "" ->
               GenServer.cast(agent_pid, {:update_history_summary, phase, String.trim(summary)})
-            {:error, _} -> :ok
+            {:ok, _} ->
+              Logger.warning("Phase summary for #{phase} returned empty — model may need more tokens")
+            {:error, reason} ->
+              Logger.warning("Phase summary for #{phase} failed: #{inspect(reason)}")
           end
         end)
       end
@@ -2850,7 +2830,7 @@ defmodule Memelex.Agents.Behaviour do
             new_plan_state = Map.put(current_plan_state, to_string(tier), new_entry)
             new_agent = %{agent | plan_state: new_plan_state}
             new_tidbit = %{tidbit | data: new_agent}
-            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
             :ok
           _ ->
@@ -2882,7 +2862,7 @@ defmodule Memelex.Agents.Behaviour do
             new_notes = (agent.notes || []) ++ [note]
             new_agent = %{agent | notes: new_notes}
             new_tidbit = %{tidbit | data: new_agent}
-            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
             :ok
           _ ->
@@ -2905,7 +2885,7 @@ defmodule Memelex.Agents.Behaviour do
           %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
             new_agent = %{agent | notes: []}
             new_tidbit = %{tidbit | data: new_agent}
-            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
             :ok
           _ -> :error
@@ -2926,7 +2906,7 @@ defmodule Memelex.Agents.Behaviour do
           %Memelex.TidBit{data: %Agent{} = agent} = tidbit ->
             new_agent = %{agent | goals: goals}
             new_tidbit = %{tidbit | data: new_agent}
-            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
             :ok
           _ -> :error
@@ -2948,7 +2928,7 @@ defmodule Memelex.Agents.Behaviour do
             new_goals = (agent.goals || []) ++ [goal]
             new_agent = %{agent | goals: new_goals}
             new_tidbit = %{tidbit | data: new_agent}
-            Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
+            {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
             :ok
           _ -> :error
@@ -2981,6 +2961,13 @@ defmodule Memelex.Agents.Behaviour do
       def default_llm_backend do
         Application.get_env(:merlinex, :agent_llm_backend, :claude_cli)
       end
+
+      @doc """
+      Return the worker profile name for a given phase.
+      Override in agents to map phases to specific profiles (e.g., "software_engineer", "planner").
+      Default returns "default" for all phases.
+      """
+      def worker_profile_for_phase(_phase), do: "default"
 
       @doc "Default config values. Override in agent to set per-phase models, backends, etc."
       def default_config, do: %{}
@@ -3121,6 +3108,8 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        # Inject worker profile for pool-based backends
+        opts = Keyword.put_new(opts, :profile, worker_profile_for_phase(phase))
         # Auto-inject stream callback from process dict if not already set.
         # Step execution puts the callback in :step_stream_callback — wire it
         # through so execute_step callers get streaming for free.
@@ -3132,7 +3121,7 @@ defmodule Memelex.Agents.Behaviour do
               cb -> Keyword.put(opts, :stream_callback, cb)
             end
         end
-        Logger.info("[LLM] #{phase} → #{backend} (stream=#{Keyword.has_key?(opts, :stream_callback)}) direct")
+        Logger.info("[LLM] #{phase} → #{backend} profile=#{Keyword.get(opts, :profile)} (stream=#{Keyword.has_key?(opts, :stream_callback)})")
         {messages, opts} = maybe_inject_system_message(messages, opts, backend)
         Quicksilver.LlmEngine.complete(messages, opts)
       end
@@ -3142,6 +3131,7 @@ defmodule Memelex.Agents.Behaviour do
         model = llm_model_for_phase(phase)
         opts = Keyword.put_new(opts, :backend, backend)
         opts = if model, do: Keyword.put_new(opts, :model, model), else: opts
+        opts = Keyword.put_new(opts, :profile, worker_profile_for_phase(phase))
         # Auto-inject stream callback from process dict if not already set
         opts = case Keyword.fetch(opts, :stream_callback) do
           {:ok, _} -> opts
@@ -3489,7 +3479,7 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 3, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0, llm_backend_for_phase: 1
+      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 3, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0, llm_backend_for_phase: 1, worker_profile_for_phase: 1
 
       @max_reboot_attempts 5
       def handle_info(:reboot, {:boot_failed, retries: x})
