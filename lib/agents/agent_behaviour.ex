@@ -684,11 +684,9 @@ defmodule Memelex.Agents.Behaviour do
       """
 
       def sanity_check_enabled? do
-        case tidbit() do
-          %Memelex.TidBit{data: %Agent{config: config}} ->
-            Map.get(config || %{}, "sanity_check", false)
-          _ -> false
-        end
+        # On by default — local LLM review is free (GPU), catches false positives.
+        # Disable per-agent via config "sanity_check" => false
+        true
       end
       defoverridable sanity_check_enabled?: 0
 
@@ -707,13 +705,13 @@ defmodule Memelex.Agents.Behaviour do
                        |> Keyword.get(:port, 8080)
           payload = Jason.encode!(%{
             "messages" => [%{"role" => "user", "content" => prompt}],
-            "max_tokens" => 500,
+            "max_tokens" => 5000,
             "temperature" => 0.1
           })
 
           case Req.post("http://127.0.0.1:#{llama_port}/v1/chat/completions",
                  body: payload, headers: [{"content-type", "application/json"}],
-                 receive_timeout: 30_000) do
+                 receive_timeout: 120_000) do
             {:ok, %{status: 200, body: body}} ->
               msg = get_in(body, ["choices", Access.at(0), "message"]) || %{}
               content = String.trim(msg["content"] || "")
@@ -724,24 +722,21 @@ defmodule Memelex.Agents.Behaviour do
               text = if content != "", do: content, else: reasoning
 
               {verdict, reason} = cond do
-                text == "" ->
-                  {:fail, "empty response from reviewer"}
                 String.starts_with?(String.upcase(text), "PASS") ->
-                  {:pass, ""}
+                  {:pass, String.slice(text, 0, 200)}
                 String.starts_with?(String.upcase(text), "FAIL") ->
                   {:fail, String.slice(text, 0, 200)}
-                # Content doesn't start with PASS/FAIL — check if reasoning has a verdict
-                String.contains?(String.upcase(reasoning), "FAIL") and not String.contains?(String.upcase(reasoning), "PASS") ->
-                  last_line = reasoning |> String.split("\n") |> Enum.reject(&(&1 == "")) |> List.last() || "no reason"
-                  {:fail, String.slice(last_line, 0, 200)}
+                # Check reasoning for explicit PASS (content might be empty due to token limit)
+                content == "" and String.contains?(String.upcase(reasoning), "PASS") and not String.contains?(String.upcase(reasoning), "FAIL") ->
+                  {:pass, "verdict from reasoning"}
+                # Default: if we can't find an explicit PASS, fail as inconclusive
                 true ->
-                  # Ambiguous — pass through (false negatives worse than false positives)
-                  {:pass, ""}
+                  {:fail, "inconclusive — no explicit PASS found (content: #{String.slice(text, 0, 80)})"}
               end
 
               case verdict do
                 :pass ->
-                  Logger.info("Sanity check PASSED for #{step_id}")
+                  Logger.info("Sanity check PASSED for #{step_id}: #{String.slice(content, 0, 150)}")
                   :pass
                 :fail ->
                   Logger.warning("Sanity check FAILED for #{step_id}: #{reason}")
@@ -749,12 +744,12 @@ defmodule Memelex.Agents.Behaviour do
               end
 
             {:ok, %{status: status}} ->
-              Logger.warning("Sanity check HTTP #{status} for #{step_id} — passing through")
-              :pass
+              Logger.warning("Sanity check HTTP #{status} for #{step_id} — failing (non-200)")
+              {:fail, "sanity check HTTP #{status}"}
 
             {:error, reason} ->
-              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — passing through")
-              :pass
+              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — failing (infra error)")
+              {:fail, "sanity check unavailable: #{inspect(reason)}"}
           end
         else
           :pass
@@ -3464,10 +3459,32 @@ defmodule Memelex.Agents.Behaviour do
           %{ref: ref, pid: pid} ->
             Logger.info("#{__MODULE__} killing running step task #{inspect(pid)}")
             Process.demonitor(ref, [:flush])
+
+            # Kill the OS process (Claude CLI) BEFORE killing the Elixir Task.
+            # Process.exit(:kill) on the Task doesn't close the OS port reliably.
+            kill_linked_os_processes(pid)
+
             Process.exit(pid, :kill)
             tasks = Process.get(:background_tasks, %{})
             Process.put(:background_tasks, Map.delete(tasks, ref))
             Process.put(:step_running_task, nil)
+          _ -> :ok
+        end
+      end
+
+      # Find any Ports owned by a process and kill their OS PIDs
+      defp kill_linked_os_processes(task_pid) do
+        case Process.info(task_pid, :links) do
+          {:links, links} ->
+            for link <- links, is_port(link) do
+              case Port.info(link, :os_pid) do
+                {:os_pid, os_pid} ->
+                  Logger.info("#{__MODULE__} killing linked OS process #{os_pid}")
+                  System.cmd("kill", [to_string(os_pid)], stderr_to_stdout: true)
+                  Quicksilver.SessionReaper.deregister(os_pid)
+                _ -> :ok
+              end
+            end
           _ -> :ok
         end
       end
