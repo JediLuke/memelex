@@ -1,4 +1,12 @@
 defmodule Memelex do
+  use Boundary,
+    exports: [
+      My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings,
+      Environment, TidBit,
+      Lib.Structs.MemexConcepts.V01.Agent
+    ],
+    check: [out: false]
+
   @moduledoc """
   A personal Memex, written in Elixir, inspired by TiddlyWiki.
 
@@ -44,6 +52,12 @@ defmodule Memelex do
 
   @doc "Public facade: get the currently loaded memex environment."
   def current_environment(), do: Memelex.Environment.get_environment()
+
+  @doc "Check if memelex is active (environment loaded)."
+  def active? do
+    Application.get_env(:memelex, :active?, false) or
+      Memelex.Environment.get_environment() != nil
+  end
 
   @doc "Public facade: check if a TidBit wraps an Agent struct."
   defdelegate is_agent?(tidbit), to: Memelex.My.Agents, as: :agent_tidbit?

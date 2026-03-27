@@ -217,26 +217,12 @@ defmodule Memelex.My.Agents do
   Stop an agent (keep process running but disable autonomous execution).
   Agent can still be nudged manually.
   """
-  def stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
-    case Process.whereis(agent_mod) do
-      nil ->
-        {:error, :not_running}
-      _pid ->
-        GenServer.call(agent_mod, :stop)
-    end
-  end
+  def stop(agent), do: call_agent(agent, :stop)
 
   @doc """
   Run an agent (enable autonomous execution — sets all phases to :auto).
   """
-  def run(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
-    case Process.whereis(agent_mod) do
-      nil ->
-        {:error, :not_running}
-      _pid ->
-        GenServer.call(agent_mod, :run)
-    end
-  end
+  def run(agent), do: call_agent(agent, :run)
 
   @doc """
   Set per-phase run policy for an agent.
@@ -244,13 +230,8 @@ defmodule Memelex.My.Agents do
   Policy is a map like:
     %{perceive: :auto, plan: :auto, act: :await_approval, adapt: :auto}
   """
-  def set_run_policy(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit, policy) when is_map(policy) do
-    case Process.whereis(agent_mod) do
-      nil ->
-        {:error, :not_running}
-      _pid ->
-        GenServer.call(agent_mod, {:set_run_policy, policy})
-    end
+  def set_run_policy(agent, policy) when is_map(policy) do
+    call_agent(agent, {:set_run_policy, policy})
   end
 
   @doc """
@@ -259,11 +240,8 @@ defmodule Memelex.My.Agents do
   Phase is one of :perceive, :plan, :act, :adapt.
   Backend is an atom like :claude_cli, :llama_cpp, :openai, :anthropic.
   """
-  def set_llm_backend(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}, phase, backend) do
-    case Process.whereis(agent_mod) do
-      nil -> {:error, :not_running}
-      _pid -> GenServer.call(agent_mod, {:set_llm_backend, phase, backend})
-    end
+  def set_llm_backend(agent, phase, backend) do
+    call_agent(agent, {:set_llm_backend, phase, backend})
   end
 
   @doc """
@@ -271,22 +249,7 @@ defmodule Memelex.My.Agents do
   Only works when agent is in :stopped state.
   Accepts a TidBit struct or a string name/tag to look up.
   """
-  def nudge(name) when is_binary(name) do
-    case find(name) do
-      nil -> {:error, :not_found}
-      tidbit -> nudge(tidbit)
-    end
-  end
-
-  def nudge(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}} = _tidbit) do
-    case Process.whereis(agent_mod) do
-      nil ->
-        {:error, :not_running}
-      _pid ->
-        GenServer.cast(agent_mod, :nudge)
-        :ok
-    end
-  end
+  def nudge(agent), do: cast_agent(agent, :nudge)
 
   @doc """
   Get a lean status snapshot from a running agent. Always responds fast.
@@ -296,36 +259,7 @@ defmodule Memelex.My.Agents do
       Memelex.My.Agents.status(:ephemelex)
       Memelex.My.Agents.status(Memelex.My.Agents.Ephemelex)
   """
-  def status(name) when is_binary(name) do
-    case find(name) do
-      nil -> {:error, :not_found}
-      tidbit -> status(tidbit)
-    end
-  end
-
-  def status(name) when is_atom(name) do
-    # Could be a module atom or a shorthand like :ephemelex
-    mod = case Process.whereis(name) do
-      nil ->
-        # Try as a shorthand — capitalize and prepend namespace
-        full = Module.concat(Memelex.My.Agents, name |> to_string() |> Macro.camelize() |> String.to_atom())
-        if Process.whereis(full), do: full, else: nil
-      _pid -> name
-    end
-
-    if mod do
-      GenServer.call(mod, :status, 5_000)
-    else
-      {:error, :not_running}
-    end
-  end
-
-  def status(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}) do
-    case Process.whereis(agent_mod) do
-      nil -> {:error, :not_running}
-      _pid -> GenServer.call(agent_mod, :status, 5_000)
-    end
-  end
+  def status(agent), do: call_agent(agent, :status)
 
   # ── Goal CRUD ──
 
@@ -411,6 +345,98 @@ defmodule Memelex.My.Agents do
 
     # delete the tidbit (which should also delete the file)
     Memelex.My.Wiki.delete(tidbit)
+  end
+
+  # ── Execution control ──
+
+  @doc "Pause an agent (stop autonomous execution, keep process alive)."
+  def pause(agent), do: cast_agent(agent, :pause)
+
+  @doc "Single-step: pause then nudge (executes one step)."
+  def step(agent) do
+    cast_agent(agent, :pause)
+    cast_agent(agent, :nudge)
+  end
+
+  @doc "Walk — run autonomously with visibility delay."
+  def walk(agent), do: cast_agent(agent, :walk)
+
+  @doc "Set agent speed (:walk | :run | :pause)."
+  def set_speed(agent, speed) when speed in [:walk, :run, :pause] do
+    cast_agent(agent, {:set_speed, speed})
+  end
+
+  @doc "Start over — reset agent loop from the beginning."
+  def start_over(agent), do: cast_agent(agent, :start_over)
+
+  # ── Phase control ──
+
+  @doc "Skip the current phase and advance to the next."
+  def skip_phase(agent), do: cast_agent(agent, :skip_phase)
+
+  @doc "Finish the current phase (complete remaining steps then advance)."
+  def finish_phase(agent), do: cast_agent(agent, :finish_phase)
+
+  @doc "Force the agent into a specific phase."
+  def force_phase(agent, phase), do: cast_agent(agent, {:force_phase, phase})
+
+  # ── Step control ──
+
+  @doc "Approve an awaiting step."
+  def approve_step(agent, step_id), do: cast_agent(agent, {:approve_step, step_id})
+
+  @doc "Retry a failed step."
+  def retry_step(agent, step_id), do: cast_agent(agent, {:retry_step, step_id})
+
+  @doc "Skip a step."
+  def skip_step(agent, step_id), do: cast_agent(agent, {:skip_step, step_id})
+
+  @doc "Restart execution from a specific step."
+  def restart_from_step(agent, step_id), do: cast_agent(agent, {:restart_from_step, step_id})
+
+  @doc "Emergency stop — kills agent process via supervisor. No graceful shutdown."
+  def emergency_stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}) do
+    case Process.whereis(agent_mod) do
+      nil -> {:error, :not_running}
+      pid -> Memelex.Agents.Supervisor.stop_agent(pid)
+    end
+  end
+
+  # ── State queries ──
+
+  @doc "Get the full agent state from a running agent."
+  def get_state(agent), do: call_agent(agent, :get_state)
+
+  @doc "Get the pipeline state for a running agent."
+  def get_pipeline_state(agent), do: call_agent(agent, :get_pipeline_state)
+
+  @doc "Get the step descriptions for a specific phase."
+  def describe_phase(agent, phase), do: call_agent(agent, {:describe_phase, phase})
+
+  # ── Private helpers ──
+
+  defp cast_agent(name, msg) when is_binary(name) do
+    case find(name) do
+      nil -> {:error, :not_found}
+      tidbit -> cast_agent(tidbit, msg)
+    end
+  end
+
+  defp cast_agent(name, msg) when is_atom(name) do
+    mod = case Process.whereis(name) do
+      nil ->
+        full = Module.concat(Memelex.My.Agents, name |> to_string() |> Macro.camelize() |> String.to_atom())
+        if Process.whereis(full), do: full, else: nil
+      _pid -> name
+    end
+    if mod, do: GenServer.cast(mod, msg), else: {:error, :not_running}
+  end
+
+  defp cast_agent(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}, msg) do
+    case Process.whereis(agent_mod) do
+      nil -> {:error, :not_running}
+      _pid -> GenServer.cast(agent_mod, msg)
+    end
   end
 
   defp to_camel_case(string) do

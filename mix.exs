@@ -8,6 +8,7 @@ defmodule Memelex.MixProject do
       app: :memelex,
       version: @release <> "-#{Mix.env()}-" <> git_commit_hash(),
       elixir: "~> 1.12",
+      compilers: [:boundary] ++ Mix.compilers(),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps()
@@ -43,9 +44,9 @@ defmodule Memelex.MixProject do
       {:struct_access, "~> 1.1.2"},
       {:wormhole, "~> 2.0"},
       # LLM access - optional, for agents that need it
-      {:quicksilver, path: "../../quicksilver", optional: true}
-      # {:openai, "~> 0.5.2"}
-      # {:porcelain, "~> 2.0"}
+      {:quicksilver, path: "../../quicksilver", optional: true},
+      # Compile-time boundary enforcement
+      {:boundary, "~> 0.10", runtime: false}
     ]
   end
 

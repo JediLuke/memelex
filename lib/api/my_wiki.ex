@@ -320,4 +320,9 @@ defmodule Memelex.My.Wiki do
   def delete(query) do
     GenServer.call(WikiServer, {:delete, query})
   end
+
+  @doc "Sync memex:// links found in a tidbit's content. Parses links and updates link/backlink references."
+  def sync_links(%Memelex.TidBit{} = tidbit) do
+    Memelex.Utils.LinkSync.sync_links(tidbit)
+  end
 end
