@@ -37,7 +37,12 @@ defmodule Memelex.Utils.AgentUtils do
   end
 
   def delete_agent_file(memex_env, %Agent{} = agent) do
-    File.rm!(full_agent_filepath(memex_env, agent))
+    path = full_agent_filepath(memex_env, agent)
+    case File.rm(path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok  # already gone
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def full_agent_filepath(%Memelex.Environment{memex_directory: dir}, agent) do
@@ -181,26 +186,197 @@ defmodule Memelex.Utils.AgentUtils do
         data: %Agent{
           name: agent_name,
           config: %{
-            # "type" => "gen_server",
             "mfa" => {agent_module, :start_link, [[]]}
           }
         }
       }) do
-    # make agents inactive by default
-    agent_active? = false
+    tag = to_snake_case(agent_name)
 
     code = """
     defmodule #{agent_module} do
-      @agent_active? #{agent_active?}
+      @agent_active? false
       use Memelex.Agents.Behaviour
+      require Logger
 
       def uuid, do: "#{agent_t_uuid}"
+      def tag, do: "#{tag}"
 
-      def tag, do: "#{to_snake_case(agent_name)}"
+      def llm_backend_for_phase(_phase), do: default_llm_backend()
 
-      def do_work(state) do
-        # Default do_work - override in your agent
-        {:ok, state}
+      def worker_profile_for_phase(:perceive), do: "reviewer"
+      def worker_profile_for_phase(:plan), do: "planner"
+      def worker_profile_for_phase(:act), do: "knowledge_worker"
+      def worker_profile_for_phase(:adapt), do: "analyst"
+
+      def step_phases, do: [:perceive, :plan, :act, :adapt]
+
+      def step_log_dir do
+        Path.join([System.user_home!(), "memex", "JediLuke", "agents", "logs", "#{tag}"])
+      end
+
+      # ── Phase Step Descriptions ──
+
+      def describe_phase(:perceive) do
+        [
+          %{id: :gather_context, label: "Gather context"},
+          %{id: :summarize, label: "Summarize observations"}
+        ]
+      end
+
+      def describe_phase(:plan) do
+        [
+          %{id: :identify_actions, label: "Identify actions"},
+          %{id: :prioritize, label: "Prioritize"}
+        ]
+      end
+
+      def describe_phase(:act) do
+        [
+          %{id: :execute, label: "Execute plan"},
+          %{id: :record, label: "Record results"}
+        ]
+      end
+
+      def describe_phase(:adapt) do
+        [
+          %{id: :review, label: "Review results"},
+          %{id: :refine, label: "Refine approach"}
+        ]
+      end
+
+      # ── Per-Step Execution: PERCEIVE ──
+
+      def execute_step(:gather_context, :perceive, _context, tidbit) do
+        notes = case tidbit do
+          %Memelex.TidBit{data: %{notes: n}} when is_list(n) -> n
+          _ -> []
+        end
+        {:ok, %{existing_notes: length(notes)},
+         [%{type: :info, file: "—", details: "\#{length(notes)} existing notes"}]}
+      end
+
+      def execute_step(:summarize, :perceive, context, _tidbit) do
+        {:ok, %{notes: context.gather_context.existing_notes},
+         [%{type: :info, file: "—", details: "Context gathered"}]}
+      end
+
+      # ── Per-Step Execution: PLAN ──
+
+      def execute_step(:identify_actions, :plan, _context, tidbit) do
+        percepts = case tidbit do
+          %Memelex.TidBit{data: %{percepts: p}} when is_list(p) -> p
+          _ -> []
+        end
+
+        messages = [
+          %{role: "system", content: "You are #{agent_name}. Based on current observations, identify 3 actions to take. Return each on its own line."},
+          %{role: "user", content: "Observations:\\n\#{inspect(percepts, pretty: true, limit: :infinity)}"}
+        ]
+
+        case call_llm(messages, :plan) do
+          {:ok, response} ->
+            actions = response |> String.split("\\n") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+            {:ok, %{actions: actions},
+             [%{type: :info, file: "—", details: "\#{length(actions)} actions identified"}]}
+          {:error, reason} ->
+            {:error, "Planning failed: \#{inspect(reason)}"}
+        end
+      end
+
+      def execute_step(:prioritize, :plan, context, _tidbit) do
+        actions = context.identify_actions.actions
+        {:ok, %{priority: Enum.take(actions, 3)},
+         Enum.map(Enum.take(actions, 3), fn a -> %{type: :info, file: "—", details: a} end)}
+      end
+
+      # ── Per-Step Execution: ACT ──
+
+      def execute_step(:execute, :act, _context, tidbit) do
+        plans = case tidbit do
+          %Memelex.TidBit{data: %{plans: p}} when is_list(p) and p != [] -> p
+          _ -> ["Default action"]
+        end
+
+        messages = [
+          %{role: "system", content: "You are #{agent_name}. Execute the following plan. Be concise."},
+          %{role: "user", content: "Plan:\\n\#{Enum.map_join(plans, "\\n", &"- \#{&1}")}"}
+        ]
+
+        case call_llm(messages, :act) do
+          {:ok, response} ->
+            {:ok, %{response: response},
+             [%{type: :info, file: "—", details: "Executed: \#{byte_size(response)} bytes"}]}
+          {:error, reason} ->
+            {:error, "Execution failed: \#{inspect(reason)}"}
+        end
+      end
+
+      def execute_step(:record, :act, context, _tidbit) do
+        {:ok, %{recorded: true},
+         [%{type: :info, file: "—", details: "Results recorded"}]}
+      end
+
+      # ── Per-Step Execution: ADAPT ──
+
+      def execute_step(:review, :adapt, _context, tidbit) do
+        results = case tidbit do
+          %Memelex.TidBit{data: %{results: r}} when is_list(r) -> r
+          _ -> []
+        end
+        {:ok, %{count: length(results)},
+         [%{type: :info, file: "—", details: "\#{length(results)} results to review"}]}
+      end
+
+      def execute_step(:refine, :adapt, context, _tidbit) do
+        {:ok, %{reviewed: context.review.count},
+         [%{type: :info, file: "—", details: "Cycle complete"}]}
+      end
+
+      # ── Phase Finalizers ──
+
+      def perceive(_state) do
+        ctx = step_context()
+        if map_size(ctx) > 0 and Map.has_key?(ctx, :summarize) do
+          {:ok, ["Notes: \#{ctx.summarize.notes}"], "Perceive complete."}
+        else
+          {:ok, ["Atomic perceive"], "Atomic perceive."}
+        end
+      end
+
+      def plan(_state) do
+        ctx = step_context()
+        if map_size(ctx) > 0 and Map.has_key?(ctx, :prioritize) do
+          {:ok, ctx.prioritize.priority, "Plan complete."}
+        else
+          {:ok, ["No plan"], "Atomic plan."}
+        end
+      end
+
+      def act(_state) do
+        ctx = step_context()
+        if map_size(ctx) > 0 and Map.has_key?(ctx, :record) do
+          {:ok, ["Action complete"], "Act complete."}
+        else
+          {:ok, ["No action"], "Atomic act."}
+        end
+      end
+
+      def adapt(_state) do
+        ctx = step_context()
+        if map_size(ctx) > 0 and Map.has_key?(ctx, :refine) do
+          {:ok, ["Reviewed \#{ctx.refine.reviewed} items"], "Adapt complete."}
+        else
+          {:ok, ["No evaluation"], "Atomic adapt."}
+        end
+      end
+
+      # ── Helpers ──
+
+      defp call_llm(messages, phase \\\\ :plan) do
+        llm_complete(messages, phase,
+          timeout: 120_000,
+          stream_callback: stream_callback()
+        )
       end
     end
     """

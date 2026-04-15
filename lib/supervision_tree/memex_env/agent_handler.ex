@@ -107,21 +107,63 @@ defmodule Memelex.AgentHandler do
   end
 
   # look in the Memex for all the agents, and boot them (only active ones)
-  defp boot_custom_agents(_memex_env) do
+  defp boot_custom_agents(memex_env) do
     if boot_custom_agents?() do
-      Memelex.My.Agents.all()
-      |> Enum.filter(fn %Memelex.TidBit{data: %Agent{status: status}} ->
-        status == :active
-      end)
-      |> Enum.each(fn %Memelex.TidBit{data: %Agent{} = agent} ->
-        Logger.info("Auto-booting active agent: #{agent.name}")
-        do_boot_agent(agent)
-      end)
+      active_agents =
+        Memelex.My.Agents.all()
+        |> Enum.filter(fn %Memelex.TidBit{data: %Agent{status: status}} -> status == :active end)
+
+      # Step 1: Compile all agent files in parallel up front, so do_boot_agent
+      # doesn't have to shell out to Code.compile_file sequentially.
+      precompile_agent_modules(memex_env, active_agents)
+
+      # Step 2: Boot each agent process in parallel. Modules are already loaded
+      # and each agent is its own GenServer so there's no ordering constraint.
+      active_agents
+      |> Task.async_stream(
+        fn %Memelex.TidBit{data: %Agent{} = agent} ->
+          Logger.info("Auto-booting active agent: #{agent.name}")
+          do_boot_agent(agent)
+        end,
+        max_concurrency: System.schedulers_online(),
+        timeout: 30_000,
+        on_timeout: :kill_task
+      )
+      |> Stream.run()
     else
       Logger.warning("Not booting custom agents because `boot_custom_agents?()` returned false.")
     end
 
     :ok
+  end
+
+  defp precompile_agent_modules(memex_env, agents) do
+    agents_dir = Path.join(memex_env.memex_directory, "agents")
+
+    files =
+      agents
+      |> Enum.map(fn %Memelex.TidBit{data: %Agent{name: name, config: config}} ->
+        tag = name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
+        mod = config["mfa"] |> elem(0)
+        {mod, Path.join(agents_dir, "#{tag}.ex")}
+      end)
+      |> Enum.filter(fn {mod, path} ->
+        File.exists?(path) and Code.ensure_loaded(mod) != {:module, mod}
+      end)
+
+    case files do
+      [] -> :ok
+      _ ->
+        t0 = System.monotonic_time(:millisecond)
+        Logger.info("Pre-compiling #{length(files)} agent modules in parallel...")
+
+        files
+        |> Enum.map(fn {_mod, path} -> path end)
+        |> Kernel.ParallelCompiler.compile()
+
+        t1 = System.monotonic_time(:millisecond)
+        Logger.info("Agent modules compiled in #{t1 - t0}ms")
+    end
   end
 
   defp do_boot_agent(%Agent{config: %{"mfa" => {agent_mod, :start_link, []}}} = agent) do
@@ -163,7 +205,11 @@ defmodule Memelex.AgentHandler do
       {:error, :nofile} ->
         # Module not loaded, try to load from file
         memex_env = Memelex.Environment.get_environment()
-        tag = agent_data.tag || agent_data.name |> String.downcase() |> String.replace(" ", "_")
+        # Derive the tag from the agent's name. `%Agent{}` has no :tag field —
+        # the old code did `agent_data.tag || fallback` which raises KeyError
+        # on any struct (only worked by accident on raw maps). Matches the
+        # normalisation used by precompile_agent_modules/2 above.
+        tag = agent_data.name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
         agents_dir = Path.join(memex_env.memex_directory, "agents")
         file_path = Path.join(agents_dir, "#{tag}.ex")
 

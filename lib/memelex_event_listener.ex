@@ -40,6 +40,7 @@ defmodule Memelex.EventListener do
     :open_text_snippet,
     :open_in_editor,
     :tidbit_saved,
+    :tidbit_deleted,
     :reloaded_my_modz,
     :show_todos,
     :show_agents

@@ -336,29 +336,49 @@ defmodule Memelex.Environment do
     compile_and_load_files_in_sub_dir(memex_env, "/plugins")
     compile_and_load_files_in_sub_dir(memex_env, "/agents")
 
-    # TODO figure out the names/process registry or whatever, so we can start the wiki server under a supervisor
-    # {:ok, _pid} = Memelex.Environment.MiddleSupervisor.start_link(memex_env)
-    # TODO here start an intermediate, middle supervisor, and start the wiki server under that
+    # Start the SQLite Repo — opens wiki.db, runs any pending migrations.
+    {:ok, _pid} = Memelex.Repo.start_for_memex(memex_env.memex_directory)
+
+    # Fire :wiki_loaded with a count from the tidbits table so downstream
+    # systems (Claude pool profile loader, etc.) get their signal.
+    count = Memelex.Repo.aggregate(Memelex.Schemas.Tidbit, :count)
+    Logger.info("#{count} TidBits loaded from wiki.db")
+    Memelex.Fluxus.event({:wiki_loaded, count})
+
+    # WikiServer is now a thin shim that delegates to the Repo — it exists
+    # only so legacy callers that `GenServer.call(WikiServer, ...)` keep working.
+    # TODO migrate those callers to Memelex.My.Wiki and remove this.
     {:ok, _wiki_pid} = Memelex.WikiServer.start_link(memex_env)
-    # {:ok, _wiki_pid} <- Memelex.MoneyPenny.start_link(memex_env)
     {:ok, _wiki_pid} = Memelex.AgentHandler.start_link(memex_env)
 
     :environment_loading_complete
   end
 
   def compile_and_load_files_in_sub_dir(%{memex_directory: memex_dir}, sub_dir) do
-    (memex_dir <> sub_dir)
-    |> get_elixir_files()
-    |> Enum.each(fn file ->
-      case compile_and_load_file(file) do
-        :ok ->
-          :ok
+    files = (memex_dir <> sub_dir) |> get_elixir_files()
 
-        other ->
-          Logger.error("Failed to load file: #{file}, result: #{inspect(other)}")
-          other
-      end
-    end)
+    case files do
+      [] -> :ok
+      _ ->
+        t0 = System.monotonic_time(:millisecond)
+        Logger.info("Compiling #{length(files)} files from #{sub_dir} in parallel...")
+
+        # ParallelCompiler.compile/2 compiles files concurrently across all
+        # BEAM schedulers. Replaces the old Enum.each + Code.compile_file loop
+        # which was serializing compilation of dozens of agent files on boot.
+        case Kernel.ParallelCompiler.compile(files) do
+          {:ok, _modules, _warnings} ->
+            t1 = System.monotonic_time(:millisecond)
+            Logger.info("Compiled #{length(files)} files from #{sub_dir} in #{t1 - t0}ms")
+            :ok
+
+          {:error, errors, _warnings} ->
+            Enum.each(errors, fn {file, _, _} = err ->
+              Logger.error("Failed to compile file: #{file}, #{inspect(err)}")
+            end)
+            :ok
+        end
+    end
   end
 
   defp get_elixir_files(dir) do

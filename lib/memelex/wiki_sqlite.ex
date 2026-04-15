@@ -1,0 +1,602 @@
+defmodule Memelex.WikiSqlite do
+  @moduledoc """
+  SQLite-backed implementation of the wiki storage layer. Same API surface as
+  the JSON-backed `Memelex.WikiServer` — get/update/delete/find_all/create.
+
+  Translates between database rows (Memelex.Schemas.*) and the canonical
+  `%Memelex.TidBit{}` struct that the rest of the codebase uses.
+  """
+
+  import Ecto.Query
+  alias Memelex.Repo
+  alias Memelex.Schemas.{Tidbit, Tag, Link, AgentHistory, ChatMessage}
+  alias Memelex.TidBit
+  alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
+  alias Memelex.Lib.Structs.MemexConcepts.V01.Collection, as: CollectionV1
+  alias Memelex.Lib.Structs.MemexConcepts.V01.Project, as: ProjectV1
+  alias Memelex.Lib.Structs.MemexConcepts.V02.Project, as: ProjectV2
+
+  # ── Reads ──────────────────────────────────────────────────────────────
+
+  @doc "Fetch a single tidbit by UUID, fully hydrated."
+  def get(uuid) when is_binary(uuid) do
+    case Repo.get(Tidbit, uuid) do
+      nil -> {:error, :not_found}
+      row -> {:ok, hydrate(row)}
+    end
+  end
+
+  def get!(uuid) when is_binary(uuid) do
+    case get(uuid) do
+      {:ok, t} -> t
+      {:error, _} -> raise "tidbit not found: #{uuid}"
+    end
+  end
+
+  @doc "Get all tidbits, fully hydrated. Excludes deleted by default."
+  def all(opts \\ []) do
+    include_deleted = Keyword.get(opts, :include_deleted, false)
+
+    query = from(t in Tidbit)
+    query = if include_deleted, do: query, else: from(t in query, where: t.deleted == false)
+
+    Repo.all(query) |> Enum.map(&hydrate/1)
+  end
+
+  @doc "Find tidbits by tag (exact match)."
+  def find_all(tagged: tag) when is_binary(tag) do
+    from(t in Tidbit,
+      join: tg in Tag, on: tg.tidbit_uuid == t.uuid,
+      where: tg.tag == ^tag and t.deleted == false
+    )
+    |> Repo.all()
+    |> Enum.map(&hydrate/1)
+  end
+
+  def find_all(_), do: []
+
+  # ── Writes ─────────────────────────────────────────────────────────────
+
+  @doc "Create a new tidbit from a %TidBit{} struct."
+  def create(%TidBit{} = tidbit) do
+    with_busy_retry(fn ->
+      Repo.transaction(fn ->
+        row = to_row(tidbit)
+        {:ok, _} = Repo.insert(row)
+        :ok = save_tags(tidbit.uuid, tidbit.tags || [])
+        :ok = save_links(tidbit.uuid, tidbit.links || [])
+        :ok = maybe_save_agent_history(tidbit)
+        hydrate(row)
+      end)
+    end)
+  end
+
+  @doc """
+  Update a tidbit. Writes the canonical fields (title/data/meta/etc) to the
+  tidbits row, replaces tags + links. For agents, also persists the in-memory
+  history list into the dedicated `agent_history` table so that post-reload
+  hydration sees everything the running agent accumulated.
+  """
+  def update(%TidBit{} = tidbit) do
+    with_busy_retry(fn ->
+      Repo.transaction(fn ->
+        row = to_row(tidbit) |> Map.put(:modified, now_iso8601())
+
+        # For agents, strip the heavy fields from data before saving
+        row = if tidbit.data |> agent_data?() do
+          sanitized = sanitize_agent_data(tidbit.data)
+          %{row | data: Jason.encode!(sanitized)}
+        else
+          row
+        end
+
+        case Repo.get(Tidbit, tidbit.uuid) do
+          nil ->
+            {:ok, _} = Repo.insert(row)
+          existing ->
+            existing |> Ecto.Changeset.change(Map.from_struct(row) |> Map.drop([:__meta__, :uuid])) |> Repo.update!()
+        end
+
+        :ok = save_tags(tidbit.uuid, tidbit.tags || [])
+        :ok = save_links(tidbit.uuid, tidbit.links || [])
+        :ok = maybe_save_agent_history(tidbit)
+        get!(tidbit.uuid)
+      end)
+    end)
+  end
+
+  # For an agent tidbit, mirror the in-memory history list into the
+  # `agent_history` table. Uses delete-all-then-insert for simplicity — history
+  # is capped at @max_history_entries by the runtime, so this is ~30 rows.
+  defp maybe_save_agent_history(%TidBit{uuid: uuid, data: %Agent{history: history}})
+       when is_list(history) do
+    save_agent_history(uuid, history)
+  end
+  defp maybe_save_agent_history(_), do: :ok
+
+  defp save_agent_history(agent_uuid, history) when is_list(history) do
+    Repo.delete_all(from(h in AgentHistory, where: h.agent_uuid == ^agent_uuid))
+
+    rows =
+      history
+      |> Enum.map(fn entry -> history_entry_to_row(agent_uuid, entry) end)
+      |> Enum.reject(&is_nil/1)
+
+    if rows != [], do: Repo.insert_all(AgentHistory, rows)
+    :ok
+  end
+
+  defp history_entry_to_row(agent_uuid, entry) when is_map(entry) do
+    get = fn key -> Map.get(entry, key) || Map.get(entry, to_string(key)) end
+
+    %{
+      agent_uuid: agent_uuid,
+      phase: to_string(get.(:phase) || ""),
+      cycle_num: get.(:cycle_num) || 0,
+      summary: to_string_or_empty(get.(:summary)),
+      notes: to_string_or_empty(get.(:notes)),
+      input: Jason.encode!(get.(:input) || %{}),
+      output: Jason.encode!(get.(:output) || %{}),
+      steps: Jason.encode!(get.(:steps) || []),
+      step_timings: Jason.encode!(get.(:step_timings) || %{}),
+      run_id: to_string_or_empty(get.(:run_id)),
+      timestamp: to_string(get.(:timestamp) || now_iso8601())
+    }
+  end
+  defp history_entry_to_row(_, _), do: nil
+
+  defp to_string_or_empty(nil), do: ""
+  defp to_string_or_empty(s), do: to_string(s)
+
+  # SQLite can return "Database busy" when multiple writers contend for the
+  # same db file. Retry with exponential backoff rather than crashing the
+  # caller. Agents especially hit this during parallel boot.
+  @busy_retries 5
+  @busy_initial_delay_ms 20
+  defp with_busy_retry(fun, attempt \\ 1) do
+    try do
+      fun.()
+    rescue
+      e in Exqlite.Error ->
+        if busy_error?(e) and attempt <= @busy_retries do
+          delay = @busy_initial_delay_ms * :math.pow(2, attempt - 1) |> round()
+          jitter = :rand.uniform(delay)
+          Process.sleep(delay + jitter)
+          with_busy_retry(fun, attempt + 1)
+        else
+          reraise e, __STACKTRACE__
+        end
+    end
+  end
+
+  defp busy_error?(%Exqlite.Error{message: msg}) when is_binary(msg) do
+    String.contains?(msg, "busy") or String.contains?(msg, "locked")
+  end
+  defp busy_error?(_), do: false
+
+  @doc "Soft-delete a tidbit."
+  def delete(%TidBit{uuid: uuid}), do: delete(uuid)
+  def delete(uuid) when is_binary(uuid) do
+    case Repo.get(Tidbit, uuid) do
+      nil -> {:error, :not_found}
+      row ->
+        row
+        |> Ecto.Changeset.change(deleted: true, deleted_at: now_iso8601())
+        |> Repo.update()
+    end
+  end
+
+  # ── Hydration: row → %TidBit{} ─────────────────────────────────────────
+
+  defp hydrate(%Tidbit{} = row) do
+    tags = from(tg in Tag, where: tg.tidbit_uuid == ^row.uuid, select: tg.tag) |> Repo.all()
+    links = from(l in Link, where: l.from_uuid == ^row.uuid) |> Repo.all() |> Enum.map(&Map.from_struct/1)
+    backlinks = from(l in Link, where: l.to_uuid == ^row.uuid) |> Repo.all() |> Enum.map(&Map.from_struct/1)
+
+    # parse_type/2 is the single source of truth for mapping the stored type
+    # token back to a canonical TidBit.type list + an optional struct module.
+    # Legacy rows (pre-Doctor) with tokens like "agent"/"project"/"collection"
+    # are mapped using tag heuristics; new rows use the explicit "struct:<module>"
+    # form written by to_row/1 post-fix.
+    {type_list, struct_module} = parse_type(row.type, tags)
+
+    raw_data = decode_json_data(row.data)
+    data =
+      cond do
+        struct_module == nil -> raw_data
+        struct_module == Agent -> hydrate_agent_data(row.uuid, rebuild_agent(raw_data))
+        true -> rebuild_struct(struct_module, raw_data)
+      end
+
+    %TidBit{
+      uuid: row.uuid,
+      title: if(row.title == "", do: nil, else: row.title),
+      type: type_list,
+      data: data,
+      meta: decode_meta(row.meta),
+      created: row.created,
+      modified: row.modified,
+      creator: row.creator,
+      modifier: row.modifier,
+      tags: tags,
+      links: links,
+      backlinks: backlinks,
+      deleted?: row.deleted,
+      deleted_at: row.deleted_at
+    }
+  end
+
+  # ── Type encode/decode (canonical form) ────────────────────────────────
+  #
+  # The `type` column stores a single string token. Encoding:
+  #
+  #   ["struct", Mod]           → "struct:" <> Atom.to_string(Mod)
+  #   ["external", subtype]     → "external:" <> subtype
+  #   ["text"] / "text"         → "text"
+  #
+  # parse_type/2 is the inverse. It also recognises legacy migration tokens
+  # ("agent", "collection", "project") for rows that haven't been rewritten
+  # by the Doctor yet, using tags to disambiguate V01 vs V02.
+  #
+  # Returns {type_list_for_tidbit_struct, struct_module_or_nil}.
+
+  @legacy_text_type nil
+
+  defp parse_type(nil, _tags), do: {["text"], @legacy_text_type}
+  defp parse_type("", _tags), do: {["text"], @legacy_text_type}
+
+  defp parse_type("struct:" <> mod_str, _tags) do
+    case safe_to_module(mod_str) do
+      nil -> {["text"], nil}
+      mod -> {["struct", mod], mod}
+    end
+  end
+
+  defp parse_type("external:" <> sub, _tags) when sub != "", do: {["external", sub], nil}
+
+  # Legacy migration tokens — only written by the old migration tool before
+  # this fix. Re-migrate via Memelex.Doctor to rewrite these into the
+  # canonical "struct:<module>" form.
+  defp parse_type("agent", _tags), do: {["struct", Agent], Agent}
+  defp parse_type("collection", _tags), do: {["struct", CollectionV1], CollectionV1}
+
+  defp parse_type("project", tags) do
+    if "project_v2" in tags do
+      {["struct", ProjectV2], ProjectV2}
+    else
+      {["struct", ProjectV1], ProjectV1}
+    end
+  end
+
+  # "struct" with no module — older runtime write path stored just "struct"
+  # and dropped the module entirely. Fall back to tag heuristics.
+  defp parse_type("struct", tags), do: parse_type_from_tags(tags)
+
+  defp parse_type(other, _tags) when is_binary(other), do: {[other], nil}
+
+  # Last-resort tag-based inference for rows where the type column is useless.
+  defp parse_type_from_tags(tags) do
+    cond do
+      "project_v2" in tags -> {["struct", ProjectV2], ProjectV2}
+      "my_projects" in tags -> {["struct", ProjectV1], ProjectV1}
+      "my_collections" in tags -> {["struct", CollectionV1], CollectionV1}
+      "my_agents" in tags -> {["struct", Agent], Agent}
+      true -> {["struct"], nil}
+    end
+  end
+
+  defp safe_to_module(str) when is_binary(str) do
+    # Module atom strings in wiki.db are always the "Elixir." prefixed form.
+    str = if String.starts_with?(str, "Elixir."), do: str, else: "Elixir." <> str
+    try do
+      String.to_existing_atom(str)
+    rescue
+      ArgumentError -> nil
+    end
+  end
+
+  defp decode_json_data(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, decoded} -> decoded
+      _ -> json
+    end
+  end
+  defp decode_json_data(other), do: other
+
+  # ── Struct rebuild dispatch ────────────────────────────────────────────
+  #
+  # Jason.decode returns string-keyed maps. We know the struct module; rebuild
+  # the corresponding struct with the right fields. Specialised rebuilders
+  # handle atom-valued fields (status, priority, loop_phase, etc.); anything
+  # else falls through to generic_rebuild which just coerces field names.
+
+  defp rebuild_struct(Agent, map), do: rebuild_agent(map)
+  defp rebuild_struct(ProjectV2, map), do: rebuild_project_v2(map)
+  defp rebuild_struct(ProjectV1, map), do: generic_rebuild(ProjectV1, map)
+  defp rebuild_struct(CollectionV1, map), do: generic_rebuild(CollectionV1, map)
+  defp rebuild_struct(mod, map) when is_atom(mod), do: generic_rebuild(mod, map)
+
+  defp generic_rebuild(mod, map) when is_map(map) do
+    if function_exported?(mod, :__struct__, 0) do
+      fields =
+        Enum.reduce(map, %{}, fn {k, v}, acc ->
+          case safe_existing_atom(k) do
+            nil -> acc
+            key -> Map.put(acc, key, v)
+          end
+        end)
+
+      struct(mod, fields)
+    else
+      map
+    end
+  end
+  defp generic_rebuild(_mod, other), do: other
+
+  @atom_fields ~w(status loop_phase)
+  @list_fields ~w(percepts plans results evaluation history chat_history notes goals)
+  @int_fields ~w(chat_read_index)
+  @string_fields ~w(name work_collection_uuid pending_question sit_rep sit_rep_updated_at)
+  @bool_fields ~w(awaiting_user_reply)
+
+  defp rebuild_agent(map) do
+    fields =
+      Enum.reduce(map, %{}, fn {k, v}, acc ->
+        cond do
+          k in @atom_fields and is_binary(v) and v != "" ->
+            Map.put(acc, String.to_atom(k), String.to_atom(v))
+          k in @atom_fields and is_atom(v) ->
+            Map.put(acc, String.to_atom(k), v)
+          k in @atom_fields ->
+            acc  # nil or empty — leave at struct default
+          k in @list_fields -> Map.put(acc, String.to_atom(k), List.wrap(v))
+          k == "config" -> Map.put(acc, :config, restore_config(v))
+          k == "run_policy" -> Map.put(acc, :run_policy, atomize_keys(v))
+          k == "plan_state" -> Map.put(acc, :plan_state, v || %{})
+          k == "chat_state" -> Map.put(acc, :chat_state, v || %{})
+          k in @int_fields -> Map.put(acc, String.to_atom(k), v || 0)
+          k in @string_fields -> Map.put(acc, String.to_atom(k), v)
+          k in @bool_fields -> Map.put(acc, String.to_atom(k), v || false)
+          true -> acc  # ignore unknown fields
+        end
+      end)
+
+    struct(Agent, fields)
+  end
+
+  # Convert string keys to atoms (for run_policy which the behaviour expects as atom keys).
+  # The wiki.db is our own trusted data, so String.to_atom is safe here —
+  # the atom set is bounded by the agent schema.
+  defp atomize_keys(nil), do: %{}
+  defp atomize_keys(m) when is_map(m) do
+    Map.new(m, fn {k, v} ->
+      k = if is_binary(k), do: String.to_atom(k), else: k
+      v = if is_binary(v), do: String.to_atom(v), else: v
+      {k, v}
+    end)
+  end
+
+  # Restore the agent config after JSON roundtrip. The tricky part is the `mfa`
+  # field: it's a tuple `{Module, :start_link, [args]}` in the in-memory form,
+  # but JSON encodes tuples as lists and atoms as strings. Reverse that.
+  defp restore_config(nil), do: %{}
+  defp restore_config(config) when is_map(config) do
+    case Map.get(config, "mfa") do
+      [mod_str, fun_str, args] when is_binary(mod_str) and is_binary(fun_str) ->
+        mfa = {
+          String.to_atom("Elixir." <> String.trim_leading(mod_str, "Elixir.")),
+          String.to_atom(fun_str),
+          args
+        }
+        Map.put(config, "mfa", mfa)
+
+      _ ->
+        config
+    end
+  end
+
+  @project_v2_atom_value_fields ~w(status health priority)
+
+  defp rebuild_project_v2(data) when is_map(data) do
+    fields =
+      Enum.reduce(data, %{}, fn {k, v}, acc ->
+        cond do
+          not is_binary(k) ->
+            acc
+
+          k in @project_v2_atom_value_fields and is_binary(v) and v != "" ->
+            Map.put(acc, String.to_atom(k), String.to_atom(v))
+
+          true ->
+            key = safe_existing_atom(k)
+            if key, do: Map.put(acc, key, v), else: acc
+        end
+      end)
+
+    struct(ProjectV2, fields)
+  end
+
+  defp safe_existing_atom(str) do
+    try do
+      String.to_existing_atom(str)
+    rescue
+      ArgumentError -> nil
+    end
+  end
+
+  defp decode_meta(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, [m]} when is_map(m) -> [m]
+      {:ok, m} when is_map(m) -> [m]
+      _ -> []
+    end
+  end
+  defp decode_meta(_), do: []
+
+  defp hydrate_agent_data(agent_uuid, %Agent{name: name} = agent) do
+    # Runtime convention is newest-first — agent_behaviour.ex prepends entries
+    # via `[entry | history]`. Keep the same order here so that post-reload
+    # appends don't interleave with reversed disk entries.
+    history = from(h in AgentHistory,
+      where: h.agent_uuid == ^agent_uuid,
+      order_by: [desc: h.timestamp],
+      limit: 30
+    )
+    |> Repo.all()
+    |> Enum.map(&history_row_to_map/1)
+
+    chat_history = load_chat_for_agent(name, 50)
+
+    %{agent | history: history, chat_history: chat_history}
+  end
+  defp hydrate_agent_data(_uuid, other), do: other
+
+  defp history_row_to_map(%AgentHistory{} = h) do
+    %{
+      "phase" => h.phase,
+      "cycle_num" => h.cycle_num,
+      "summary" => h.summary || "",
+      "notes" => h.notes || "",
+      "input" => Jason.decode!(h.input),
+      "output" => Jason.decode!(h.output),
+      "steps" => Jason.decode!(h.steps),
+      "step_timings" => Jason.decode!(h.step_timings),
+      "run_id" => h.run_id,
+      "timestamp" => h.timestamp
+    }
+  end
+
+  defp load_chat_for_agent(agent_name, limit) when is_binary(agent_name) do
+    # Derive the member tag from the agent's display name. This matches the
+    # convention used by the migration script and the chat module.
+    tag = agent_name
+      |> String.replace(~r/^Agent[:\s]+/i, "")
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9_]/, "")
+
+    member_str = "agent:" <> tag
+
+    from(m in ChatMessage,
+      join: cm in "chat_channel_members", on: cm.channel_id == m.channel_id,
+      where: cm.member == ^member_str,
+      order_by: [desc: m.timestamp],
+      limit: ^limit
+    )
+    |> Repo.all()
+    |> Enum.map(&chat_row_to_map/1)
+    |> Enum.reverse()
+  end
+  defp load_chat_for_agent(_, _), do: []
+
+  defp chat_row_to_map(%ChatMessage{} = m) do
+    %{
+      "id" => m.id,
+      "sender" => m.sender,
+      "role" => sender_to_role(m.sender),
+      "content" => m.content,
+      "timestamp" => m.timestamp,
+      "metadata" => Jason.decode!(m.metadata)
+    }
+  end
+
+  defp sender_to_role("owner"), do: "user"
+  defp sender_to_role("system"), do: "system"
+  defp sender_to_role("agent:" <> _), do: "assistant"
+  defp sender_to_role(_), do: "user"
+
+  # ── Conversion: %TidBit{} → row ────────────────────────────────────────
+
+  defp to_row(%TidBit{} = t) do
+    %Tidbit{
+      uuid: t.uuid,
+      title: t.title || "",
+      type: encode_type(t.type, t.data),
+      data: encode_data(t.data),
+      meta: encode_meta(t.meta),
+      created: to_iso(t.created) || now_iso8601(),
+      modified: to_iso(t.modified),
+      creator: to_string_or_nil(t.creator),
+      modifier: to_string_or_nil(t.modifier),
+      deleted: t.deleted? || false,
+      deleted_at: t.deleted_at
+    }
+  end
+
+  # Canonical type encoding for the `type` column. See parse_type/2 for the
+  # inverse. Must stay in sync with Mix.Tasks.Memex.MigrateToSqlite.normalize_type/1.
+  #
+  # Priority: if the data is already a known struct, its module is the source
+  # of truth — this catches cases where the caller forgets to set `type:` and
+  # relies on struct identity (e.g. agent behaviour saving via Wiki.update).
+  defp encode_type(_type_hint, %mod{}) when is_atom(mod), do: "struct:" <> Atom.to_string(mod)
+  defp encode_type(nil, _data), do: "text"
+  defp encode_type("", _data), do: "text"
+  defp encode_type([], _data), do: "text"
+  defp encode_type(type, _data) when is_binary(type), do: type
+  defp encode_type(["struct", mod], _data) when is_atom(mod), do: "struct:" <> Atom.to_string(mod)
+  defp encode_type(["struct", mod_str], _data) when is_binary(mod_str), do: "struct:" <> mod_str
+  defp encode_type(["external", sub], _data) when is_binary(sub), do: "external:" <> sub
+  defp encode_type(["external", sub], _data) when is_atom(sub), do: "external:" <> Atom.to_string(sub)
+  defp encode_type([first | _], _data) when is_binary(first), do: first
+  defp encode_type([first | _], _data) when is_atom(first), do: Atom.to_string(first)
+  defp encode_type(other, _data), do: to_string(other)
+
+  defp encode_data(%Agent{} = a), do: Jason.encode!(sanitize_agent_data(a))
+  defp encode_data(data) when is_binary(data), do: Jason.encode!(data)
+  defp encode_data(data) when is_map(data) or is_list(data), do: Jason.encode!(data)
+  defp encode_data(nil), do: "{}"
+  defp encode_data(other), do: Jason.encode!(inspect(other))
+
+  defp encode_meta(nil), do: "{}"
+  defp encode_meta([]), do: "{}"
+  defp encode_meta([m]) when is_map(m), do: Jason.encode!(m)
+  defp encode_meta(m) when is_map(m), do: Jason.encode!(m)
+  defp encode_meta(other), do: Jason.encode!(other)
+
+  # Strip heavy fields (chat_history, history) before saving the agent's data column.
+  # These live in their own tables and would be silently overwritten otherwise.
+  defp sanitize_agent_data(%Agent{} = agent) do
+    %{agent | chat_history: [], history: []}
+    |> Map.from_struct()
+  end
+  defp sanitize_agent_data(other), do: other
+
+  defp agent_data?(%Agent{}), do: true
+  defp agent_data?(_), do: false
+
+  defp to_iso(nil), do: nil
+  defp to_iso(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp to_iso(s) when is_binary(s), do: s
+  defp to_iso(other), do: to_string(other)
+
+  defp to_string_or_nil(nil), do: nil
+  defp to_string_or_nil(s), do: to_string(s)
+
+  defp now_iso8601, do: DateTime.utc_now() |> DateTime.to_iso8601()
+
+  # ── Tag management ─────────────────────────────────────────────────────
+
+  defp save_tags(uuid, tags) do
+    Repo.delete_all(from(tg in Tag, where: tg.tidbit_uuid == ^uuid))
+
+    rows = Enum.map(tags, fn tag ->
+      %{tidbit_uuid: uuid, tag: to_string(tag)}
+    end)
+
+    if rows != [], do: Repo.insert_all(Tag, rows)
+    :ok
+  end
+
+  defp save_links(uuid, links) do
+    Repo.delete_all(from(l in Link, where: l.from_uuid == ^uuid))
+
+    rows = links |> Enum.map(fn
+      %{to_uuid: to, kind: kind} -> %{from_uuid: uuid, to_uuid: to, kind: to_string(kind || ""), created: now_iso8601()}
+      %{"to_uuid" => to, "kind" => kind} -> %{from_uuid: uuid, to_uuid: to, kind: to_string(kind || ""), created: now_iso8601()}
+      _ -> nil
+    end) |> Enum.reject(&is_nil/1)
+
+    if rows != [], do: Repo.insert_all(Link, rows)
+    :ok
+  end
+end

@@ -11,7 +11,15 @@ config :logger,
        format: "[$level] $message $metadata\n"
 
 config :memelex,
-  text_editor_shell_command: "subl"
+  text_editor_shell_command: "subl",
+  ecto_repos: [Memelex.Repo]
+
+# Repo config — database path is set dynamically per-memex via start_for_memex/1
+config :memelex, Memelex.Repo,
+  database: ":memory:",  # placeholder; overridden at runtime
+  show_sensitive_data_on_connection_error: true,
+  pool_size: 5,
+  log: false
 
 config :nx, default_backend: EXLA.Backend
 config :nx, :default_defn_options, [compiler: EXLA]

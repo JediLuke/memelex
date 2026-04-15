@@ -10,8 +10,6 @@ defmodule Memelex.My.Agents do
   def new(%Agent{} = agent) do
     memex_env = Memelex.Environment.get_environment()
 
-    # TODO need to check if this agent already exists somehow...
-
     agent_t =
       Memelex.My.Wiki.new(%{
         title: "Agent: #{agent.name}",
@@ -23,9 +21,9 @@ defmodule Memelex.My.Agents do
     {:ok, module_file_path} = Memelex.Utils.AgentUtils.write_agent_module_file(memex_env, agent_t)
     [{_module, _bytecode}] = Code.compile_file(module_file_path)
 
-    # Memelex.Environment.compile_and_load_file(full_file_path)
+    # Add to High Council
+    Memelex.My.Settings.add_to_high_council(agent_t.uuid)
 
-    # and start the agent...
     Memelex.AgentHandler.boot_agent(agent)
   end
 
@@ -58,6 +56,60 @@ defmodule Memelex.My.Agents do
 
   def new do
     raise "Must at least give the agent a name!"
+  end
+
+  @doc """
+  Create a sub-agent under a parent agent. The sub-agent is a normal agent
+  but is NOT tagged with "my_agents" (so it won't appear in the High Council list).
+  Instead it gets tagged with "sub_agent_of:{parent_uuid}" for lookup.
+  """
+  def create_sub_agent(%Memelex.TidBit{uuid: parent_uuid, data: %Agent{}} = _parent, %{"name" => name} = args) do
+    capitalized_name = to_camel_case(name)
+    agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
+
+    config =
+      args["config"] ||
+        %{}
+        |> Map.put("mfa", {agent_module, :start_link, [[]]})
+        |> Map.put("parent_uuid", parent_uuid)
+
+    %Agent{} =
+      structified_args =
+      args
+      |> Map.put("config", config)
+      |> Agent.new()
+
+    create_sub_agent_from_struct(structified_args, parent_uuid)
+  end
+
+  def create_sub_agent(%Memelex.TidBit{} = parent, name) when is_binary(name) do
+    create_sub_agent(parent, %{"name" => name})
+  end
+
+  defp create_sub_agent_from_struct(%Agent{} = agent, parent_uuid) do
+    memex_env = Memelex.Environment.get_environment()
+
+    agent_t =
+      Memelex.My.Wiki.new(%{
+        title: "Agent: #{agent.name}",
+        data: agent,
+        tags: ["sub_agent", "sub_agent_of:#{parent_uuid}"],
+        type: ["struct", Agent]
+      })
+
+    {:ok, module_file_path} = Memelex.Utils.AgentUtils.write_agent_module_file(memex_env, agent_t)
+    [{_module, _bytecode}] = Code.compile_file(module_file_path)
+
+    {:ok, agent_t}
+  end
+
+  @doc "List sub-agents for a given parent agent."
+  def sub_agents(%Memelex.TidBit{uuid: parent_uuid}) do
+    Memelex.My.Wiki.find_all(tagged: "sub_agent_of:#{parent_uuid}")
+  end
+
+  def sub_agents(parent_uuid) when is_binary(parent_uuid) do
+    Memelex.My.Wiki.find_all(tagged: "sub_agent_of:#{parent_uuid}")
   end
 
   @doc """
@@ -113,9 +165,11 @@ defmodule Memelex.My.Agents do
         {:ok, agent_mod}
 
       {:error, :nofile} ->
-        # Module not loaded, try to load from file
+        # Module not loaded, try to load from file. `%Agent{}` has no :tag
+        # field — the old `agent_data.tag || fallback` raises KeyError on any
+        # struct. Derive from the name, matching agent_handler's convention.
         memex_env = Memelex.Environment.get_environment()
-        tag = agent_data.tag || agent_data.name |> String.downcase() |> String.replace(" ", "_")
+        tag = agent_data.name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
         agents_dir = Path.join(memex_env.memex_directory, "agents")
         file_path = Path.join(agents_dir, "#{tag}.ex")
 
@@ -251,6 +305,35 @@ defmodule Memelex.My.Agents do
   """
   def nudge(agent), do: cast_agent(agent, :nudge)
 
+  def chat(agent, message) when is_binary(message), do: cast_agent(agent, {:chat_message, message})
+
+  @doc """
+  Get (or lazily create) the DM channel between the owner and this agent.
+  Returns the channel id. Used by the chat persistence path to route messages
+  into the chat_messages table.
+  """
+  def dm_channel_for(%Memelex.TidBit{data: %Agent{name: name}}) do
+    tag = name |> String.replace(~r/^Agent[:\s]+/i, "") |> String.downcase() |> String.replace(~r/[^a-z0-9_]/, "")
+    Memelex.My.Chat.find_or_create_dm(["owner", "agent:" <> tag])
+  end
+
+  def dm_channel_for(tag) when is_binary(tag) do
+    Memelex.My.Chat.find_or_create_dm(["owner", "agent:" <> tag])
+  end
+
+  @doc "Send a message to an agent from another agent. Includes sender identity."
+  def chat_as(to_agent, from_name, message) when is_binary(from_name) and is_binary(message) do
+    cast_agent(to_agent, {:chat_message_from, from_name, message})
+  end
+
+  @doc "Send a message from one agent to another by tag."
+  def agent_message(from_tag, to_tag, message) when is_binary(from_tag) and is_binary(to_tag) and is_binary(message) do
+    case find(to_tag) do
+      nil -> {:error, :agent_not_found}
+      to_agent -> chat_as(to_agent, from_tag, message)
+    end
+  end
+
   @doc """
   Get a lean status snapshot from a running agent. Always responds fast.
 
@@ -339,30 +422,83 @@ defmodule Memelex.My.Agents do
   """
   def boot(%Memelex.TidBit{} = tidbit), do: Memelex.AgentHandler.start_agent(tidbit)
 
-  def delete(%Memelex.TidBit{} = tidbit) do
-    # shut down the process
+  @doc """
+  Rename an agent — updates name, module, file, config, and restarts.
+
+  Steps:
+  1. Stop the running process (if any)
+  2. Purge the old module from BEAM
+  3. Delete old .ex file from disk
+  4. Update Agent struct (name, config.mfa) and tidbit title
+  5. Write new .ex file with new module name
+  6. Compile new module
+  7. Save updated tidbit to wiki (triggers events)
+  """
+  def rename(%Memelex.TidBit{data: %Agent{} = agent} = tidbit, new_name) when is_binary(new_name) do
+    require Logger
+    memex_env = Memelex.Environment.get_environment()
+
+    old_module = agent.config["mfa"] |> elem(0)
+    new_camel = to_camel_case(new_name)
+    new_module = String.to_atom("Elixir.Memelex.My.Agents." <> new_camel)
+
+    # 1. Stop running process
     Memelex.AgentHandler.stop_agent(tidbit)
 
-    # delete the tidbit (which should also delete the file)
+    # 2. Purge old module
+    :code.purge(old_module)
+    :code.delete(old_module)
+
+    # 3. Delete old file
+    Memelex.Utils.AgentUtils.delete_agent_file(memex_env, agent)
+
+    # 4. Update agent struct with new name and module
+    new_config = Map.put(agent.config, "mfa", {new_module, :start_link, [[]]})
+    new_agent = %{agent | name: new_name, config: new_config}
+    new_tidbit = %{tidbit | title: "Agent: #{new_name}", data: new_agent}
+
+    # 5. Write new module file
+    {:ok, _path} = Memelex.Utils.AgentUtils.write_agent_module_file(memex_env, new_tidbit)
+
+    # 6. Compile new module
+    new_file = Memelex.Utils.AgentUtils.full_agent_filepath(memex_env, new_agent)
+    [{^new_module, _}] = Code.compile_file(new_file)
+
+    # 7. Save to wiki (fires {:tidbit_saved, _} -> event chain)
+    Memelex.My.Wiki.update(new_tidbit, %{title: new_tidbit.title, data: new_agent})
+
+    Logger.info("Renamed agent #{agent.name} -> #{new_name} (#{old_module} -> #{new_module})")
+    :ok
+  end
+
+  def delete(%Memelex.TidBit{uuid: uuid} = tidbit) do
+    Memelex.AgentHandler.stop_agent(tidbit)
+    Memelex.My.Settings.remove_from_high_council(uuid)
     Memelex.My.Wiki.delete(tidbit)
   end
 
-  # ── Execution control ──
+  # ── Execution Controls (debugger model) ──
 
-  @doc "Pause an agent (stop autonomous execution, keep process alive)."
+  @doc "Pause — hard stop, kill in-flight work."
   def pause(agent), do: cast_agent(agent, :pause)
 
-  @doc "Single-step: pause then nudge (executes one step)."
-  def step(agent) do
-    cast_agent(agent, :pause)
-    cast_agent(agent, :nudge)
+  @doc "Step — execute one substep, then return to paused."
+  def step(agent), do: cast_agent(agent, :step_forward)
+
+  @doc "Next — execute the entire current phase, then return to paused."
+  def next(agent), do: cast_agent(agent, :next_phase)
+
+  @doc "Play — auto-advance continuously. :slow = 3s delay, :fast = 500ms."
+  def play(agent, speed \\ :fast) when speed in [:slow, :fast] do
+    cast_agent(agent, {:play, speed})
   end
 
-  @doc "Walk — run autonomously with visibility delay."
-  def walk(agent), do: cast_agent(agent, :walk)
-
-  @doc "Set agent speed (:walk | :run | :pause)."
-  def set_speed(agent, speed) when speed in [:walk, :run, :pause] do
+  # Legacy compat wrappers
+  def walk(agent), do: play(agent, :slow)
+  def set_speed(agent, :walk), do: play(agent, :slow)
+  def set_speed(agent, :run), do: play(agent, :fast)
+  def set_speed(agent, :pause), do: pause(agent)
+  def set_speed(agent, speed) when speed in [:walk, :run, :pause, :stopped] do
     cast_agent(agent, {:set_speed, speed})
   end
 

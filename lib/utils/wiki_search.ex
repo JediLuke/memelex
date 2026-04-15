@@ -24,6 +24,21 @@ defmodule Memelex.Utils.WikiSearch do
     wiki |> Enum.filter(&(&1.uuid == t_uuid))
   end
 
+  def find_one(wiki, %{uuid: t_uuid}) do
+    find_one(wiki, %{"uuid" => t_uuid})
+  end
+
+  def find_one(wiki, %{title: title}) when is_binary(title) do
+    case Enum.find(wiki, fn t -> t.title == title end) do
+      nil -> {:error, "No tidbit found with title: #{title}"}
+      tidbit -> {:ok, tidbit}
+    end
+  end
+
+  def find_one(_wiki, query) do
+    {:error, "Unsupported find_one query: #{inspect(query)}"}
+  end
+
   @doc """
   Finds elements in `wiki` tagged with a single `tag`.
 

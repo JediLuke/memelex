@@ -274,6 +274,14 @@ defmodule Memelex.TidBit do
     %{tidbit | meta: tidbit.meta ++ [new_meta]}
   end
 
+  def modify(%__MODULE__{meta: meta_list} = tidbit, %{merge_meta: new_meta}) when is_map(new_meta) do
+    current = case meta_list do
+      [m | _] when is_map(m) -> m
+      _ -> %{}
+    end
+    %{tidbit | meta: [Map.merge(current, new_meta)]}
+  end
+
   def modify(%__MODULE__{type: ["text"]} = tidbit, %{data: new_data}) when is_binary(new_data) do
     %{tidbit | data: new_data}
   end
@@ -333,6 +341,11 @@ defmodule Memelex.TidBit do
         [%{timestamp: DateTime.utc_now(), log: log_msg}]
 
     %{tidbit | history: new_history}
+  end
+
+  # Full-data update for agent tidbits — used by save_state/1 to persist the entire Agent struct
+  def modify(%__MODULE__{data: %Agent{}} = tidbit, %{data: %Agent{} = new_agent}) do
+    %{tidbit | data: new_agent}
   end
 
   def modify(%__MODULE__{data: %Agent{} = agent} = tidbit, %{agent_status: agent_s}) do

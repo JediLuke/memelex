@@ -154,6 +154,7 @@ defmodule Memelex.My.Collections do
     items
     |> Enum.map(fn
       %{uuid: uuid} -> Wiki.get(uuid)
+      %{"uuid" => uuid} -> Wiki.get(uuid)
       uuid when is_binary(uuid) -> Wiki.get(uuid)
       _ -> :error
     end)
@@ -163,25 +164,27 @@ defmodule Memelex.My.Collections do
 
   def resolve(%Memelex.TidBit{data: %Collection{type: "tag_query", items: config}})
       when is_map(config) do
-    tags = Map.get(config, :tags, []) |> Enum.map(&to_string/1)
-    match_mode = Map.get(config, :match, :any)
+    tags = (Map.get(config, :tags) || Map.get(config, "tags") || []) |> Enum.map(&to_string/1)
+    match_mode = Map.get(config, :match) || Map.get(config, "match") || :any
 
     Wiki.all()
     |> Enum.filter(fn t ->
       tidbit_tags = (t.tags || []) |> Enum.map(&to_string/1)
 
-      case match_mode do
-        :all -> Enum.all?(tags, &(&1 in tidbit_tags))
+      case to_string(match_mode) do
+        "all" -> Enum.all?(tags, &(&1 in tidbit_tags))
         _ -> Enum.any?(tags, &(&1 in tidbit_tags))
       end
     end)
   end
 
-  def resolve(%Memelex.TidBit{data: %Collection{type: "backlinks", items: %{target_uuid: uuid}}}) do
+  def resolve(%Memelex.TidBit{data: %Collection{type: "backlinks", items: config}})
+      when is_map(config) do
+    uuid = Map.get(config, :target_uuid) || Map.get(config, "target_uuid")
+
     uuid
     |> Wiki.backlinks_for()
     |> Enum.map(fn bl ->
-      # backlinks are stored as string-key maps: %{"uuid" => "...", "title" => "..."}
       bl_uuid = bl["uuid"] || bl[:uuid]
 
       case bl_uuid && Wiki.get(bl_uuid) do
@@ -192,11 +195,11 @@ defmodule Memelex.My.Collections do
     |> Enum.reject(&is_nil/1)
   end
 
-  def resolve(%Memelex.TidBit{data: %Collection{type: "search", items: %{query: q}}}) do
+  def resolve(%Memelex.TidBit{data: %Collection{type: "search", items: config}})
+      when is_map(config) do
+    q = Map.get(config, :query) || Map.get(config, "query") || ""
     Wiki.find_all(q)
   end
-
-  def resolve(_), do: []
 
   # def recursively_create_list([], tidrefs), do: tidrefs
 

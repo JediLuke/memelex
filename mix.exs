@@ -18,7 +18,7 @@ defmodule Memelex.MixProject do
   # Run "mix help compile.app" to learn about applications.
   def application do
     [
-      extra_applications: [:logger],
+      extra_applications: [:logger, :ecto, :ecto_sql, :ecto_sqlite3, :db_connection],
       mod: {Memelex.App, []}
     ]
   end
@@ -38,6 +38,9 @@ defmodule Memelex.MixProject do
       {:event_bus, "~> 1.7.0"},
       {:openai, "~> 0.5.2"},
       {:nx, "~> 0.9"},
+      # SQLite-backed wiki storage (replacing tidbit-db.json)
+      {:ecto_sql, "~> 3.12"},
+      {:ecto_sqlite3, "~> 0.21"},
       # {:exla, "~> 0.9"},
       # {:bumblebee, "~> 0.4.2"},
       # {:bumblebee, github: "elixir-nx/bumblebee", branch: "main"},

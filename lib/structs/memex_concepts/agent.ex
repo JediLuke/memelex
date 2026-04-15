@@ -42,7 +42,11 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
           plan_state: map(),
           notes: list(map()),
           goals: list(map()),
-          work_collection_uuid: String.t() | nil
+          work_collection_uuid: String.t() | nil,
+          awaiting_user_reply: boolean(),
+          pending_question: String.t() | nil,
+          sit_rep: String.t(),
+          sit_rep_updated_at: String.t() | nil
         }
 
   @derive Jason.Encoder
@@ -93,7 +97,11 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
                    "tactical"  => %{"path" => nil, "cycle" => nil, "updated_at" => nil}},
     notes: [],
     goals: [],
-    work_collection_uuid: nil
+    work_collection_uuid: nil,
+    awaiting_user_reply: false,
+    pending_question: nil,
+    sit_rep: "",
+    sit_rep_updated_at: nil
   ]
 
   # NOTE this has to go *after* we've defined the struct
