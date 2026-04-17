@@ -651,13 +651,89 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       @doc """
-      Called when the agent receives a chat message. Override to provide custom responses.
-
-      Return `{:reply, response_text, state}` to send an automatic reply,
-      or `{:noreply, state}` to just acknowledge receipt.
+      System prompt for chat responses. Default uses `description/0` if the
+      agent exports it, plus a generic "you are an agent" fallback. Override
+      to provide a richer prompt (e.g. read from a prompt file).
       """
-      def handle_chat(_message, state) do
-        {:noreply, state}
+      def chat_system_prompt do
+        name = __MODULE__ |> Module.split() |> List.last()
+        desc = if function_exported?(__MODULE__, :description, 0) do
+          apply(__MODULE__, :description, [])
+        else
+          ""
+        end
+        "You are #{name}. #{desc}"
+      end
+
+      @doc """
+      Called when the agent receives a chat message. Default implementation
+      spawns an async background task that calls the LLM and replies — chat
+      works even while the agent is paused mid-PPAA cycle. Agents can
+      override for custom behavior.
+
+      Return shapes:
+        `{:background, task_fn, tidbit}` — spawn async task (default pattern)
+        `{:reply, response_text, state}` — sync immediate reply
+        `{:noreply, state}` — silent acknowledgment
+      """
+      def handle_chat(message, %Memelex.TidBit{data: %Agent{} = agent} = tidbit) do
+        percepts = agent.percepts || []
+        notes = agent.notes || []
+        recent_chat = (agent.chat_history || []) |> Enum.take(-10)
+
+        system = chat_system_prompt()
+
+        chat_context = Enum.map_join(recent_chat, "\n", fn m ->
+          role = Map.get(m, "role", Map.get(m, :role, "?"))
+          content = Map.get(m, "content", Map.get(m, :content, ""))
+          "#{role}: #{content}"
+        end)
+
+        notes_text = if length(notes) > 0 do
+          "\nYour notes: #{Enum.map_join(Enum.take(notes, -5), ", ", &inspect/1)}"
+        else
+          ""
+        end
+
+        agent_uuid = uuid()
+        task_fn = fn ->
+          {:ok, collector} = Memelex.Agents.TraceCollector.start()
+
+          chat_stream_cb = fn event ->
+            Merlinex.Utils.PubSub.broadcast(
+              topic: {:agent_update, agent_uuid},
+              msg: {:chat_stream_event, event}
+            )
+            Memelex.Agents.TraceCollector.record(collector, event)
+          end
+
+          messages = [
+            %{role: "system", content: """
+            #{system}
+
+            You are responding to a direct message from Luke. Be warm, helpful, and concise.
+            You have context from your current observations and notes.
+
+            Current observations: #{inspect(percepts, pretty: true, limit: 200)}
+            #{notes_text}
+
+            Recent conversation:
+            #{chat_context}
+            """},
+            %{role: "user", content: message}
+          ]
+
+          case llm_complete(messages, :act, timeout: 180_000, stream_callback: chat_stream_cb) do
+            {:ok, text} ->
+              trace = Memelex.Agents.TraceCollector.drain(collector)
+              {:ok, text, trace}
+            other ->
+              Memelex.Agents.TraceCollector.stop(collector)
+              other
+          end
+        end
+
+        {:background, task_fn, tidbit}
       end
 
       @doc """
@@ -670,7 +746,7 @@ defmodule Memelex.Agents.Behaviour do
       """
       def privileged_writes?, do: false
 
-      defoverridable handle_chat: 2, privileged_writes?: 0
+      defoverridable handle_chat: 2, chat_system_prompt: 0, privileged_writes?: 0
 
       @max_history_entries 500
 
@@ -926,6 +1002,17 @@ defmodule Memelex.Agents.Behaviour do
           s when s in ["run", "sprint"] ->
             state = update_runtime(state, %{slow_run: true})
             maybe_schedule_slow_run_advance(state)
+            state
+          # New execution model: `:play` handler writes "playing_slow" / "playing_fast".
+          # Resume into the correct execution_status + play_speed so the agent
+          # continues auto-advancing after a restart without user intervention.
+          "playing_slow" ->
+            state = update_runtime(state, %{execution_status: :playing, play_speed: :slow})
+            Process.send_after(self(), :slow_run_advance, 3_000)
+            state
+          "playing_fast" ->
+            state = update_runtime(state, %{execution_status: :playing, play_speed: :fast})
+            Process.send_after(self(), :slow_run_advance, 500)
             state
           _ ->
             update_runtime(state, %{slow_run: false})
@@ -3167,12 +3254,47 @@ defmodule Memelex.Agents.Behaviour do
             new_tidbit = %{tidbit | data: new_agent}
             {:ok, _} = Memelex.My.Wiki.update(new_tidbit, %{data: new_agent})
             Process.put(:step_tidbit_state, new_tidbit)
+
+            # Archive a cycle-tagged copy of the plan file alongside the live
+            # one. Without this, every plan update overwrites history and tasks
+            # created under an older plan lose their original context.
+            archive_plan_file(tier, path, cycle)
+
             :ok
           _ ->
             Logger.warning("update_plan_tier called but no :step_tidbit_state available")
             :error
         end
       end
+
+      # Copies <path> to <path_dir>/plans/<tier>_cycle_<N><ext>. Silent no-op
+      # if the source file doesn't exist (some call sites update metadata
+      # before the file lands on disk). Pre-existing archives at the same
+      # path are overwritten — multiple writes within the same cycle get
+      # coalesced to the latest content.
+      defp archive_plan_file(tier, path, cycle) when is_binary(path) and is_integer(cycle) do
+        if File.exists?(path) do
+          ext = Path.extname(path)
+          archive_dir = Path.join(Path.dirname(path), "plans")
+          archive_name = "#{tier}_cycle_#{cycle}#{ext}"
+          archive_path = Path.join(archive_dir, archive_name)
+
+          File.mkdir_p!(archive_dir)
+
+          case File.cp(path, archive_path) do
+            :ok ->
+              Logger.debug("Archived #{tier} plan (cycle #{cycle}) → #{archive_path}")
+              :ok
+            {:error, reason} ->
+              Logger.warning("Failed to archive #{tier} plan to #{archive_path}: #{inspect(reason)}")
+              :error
+          end
+        else
+          :ok
+        end
+      end
+
+      defp archive_plan_file(_tier, _path, _cycle), do: :ok
 
       @doc """
       Add a note to the agent's scratch pad. Notes persist across cycles

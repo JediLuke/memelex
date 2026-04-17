@@ -1,6 +1,24 @@
 defmodule Memelex.Doctor do
   @moduledoc """
-  Repairs lossy `type` columns in a memex's `wiki.db`.
+  Repairs legacy data shapes in a memex's `wiki.db`.
+
+  Two concerns, separate entry points:
+
+    * `diagnose/0` + `treat/1` — rewrites lossy `type` column tokens into
+      the canonical `"struct:<Module>"` / `"external:<subtype>"` form.
+      Necessary because the pre-fix migration tool dropped struct module
+      names, making V01/V02 Projects indistinguishable on read.
+
+    * `diagnose_task_shape/0` + `treat_task_shape/1` — migrates task
+      tidbits from the old `data: "<string>"` form into a structured map
+      with a `history` list, so per-task execution context (which cycle
+      ran it, which plan was active, what outcome happened) is persisted
+      on the tidbit itself instead of on disk only.
+
+  Both are idempotent and report counts per concern. Load a memex first
+  via `Memelex.load_env/1` or the DevTools `load_memex` tool.
+
+  ## Type-column fix — the bug being fixed
 
   ## The bug being fixed
 
@@ -31,19 +49,38 @@ defmodule Memelex.Doctor do
   `Memelex.Doctor` rewrites existing rows from the old format into the new
   format so the fixed hydration path can rebuild proper structs.
 
+  ## Task-shape fix
+
+  Task tidbits were originally stored with `data: "<task description string>"`.
+  This made per-task history invisible: opening a task in the wiki showed
+  only its initial description, while the actual execution trail (which
+  cycle ran it, which plan version was active, whether the commit
+  succeeded) lived on disk under `agents/logs/<tag>/<run_id>/act/…`.
+
+  The new task-data shape is:
+
+      %{
+        "description" => "<the original string>",
+        "created_in_cycle" => nil,         # retroactive = unknown
+        "plans_at_creation" => %{},        # retroactive = unknown
+        "history" => []                    # retroactive = empty
+      }
+
+  `treat_task_shape/1` wraps every legacy string into this map so future
+  `update_task_queue` calls can append history entries to the tidbit
+  directly. Already-migrated tidbits (data is already a map) are skipped.
+
   ## Usage
 
-      # Dry run — reports what would change, makes no writes.
-      Memelex.Doctor.diagnose()
+      # Dry runs — report only.
+      Memelex.Doctor.diagnose()            # type columns
+      Memelex.Doctor.diagnose_task_shape() # task data shape
 
       # Apply fixes.
       Memelex.Doctor.treat()
+      Memelex.Doctor.treat_task_shape()
 
-  Both calls operate on the currently-loaded memex. Load one first via
-  `Memelex.load_env/1` or the DevTools `load_memex` MCP tool.
-
-  The Doctor is idempotent — rows already in the new format (or that
-  never needed fixing) are left alone.
+  Both concerns are idempotent and safe to re-run.
   """
 
   require Logger
@@ -307,6 +344,143 @@ defmodule Memelex.Doctor do
       will_fix: length(plan.fixes),
       skipped: length(plan.skipped),
       fixes_by_type: fixes_by_type,
+      skipped_rows: plan.skipped
+    }
+  end
+
+  # ── Task-shape migration ───────────────────────────────────────────────
+  #
+  # Every tidbit tagged "task" should have `data` as a map with
+  # {description, created_in_cycle, plans_at_creation, history}. Legacy
+  # tasks have `data` as a bare string (the original description).
+  #
+  # See @moduledoc for motivation.
+
+  @task_tag "task"
+  @task_data_keys ~w(description created_in_cycle plans_at_creation history)
+
+  @doc """
+  Scan tidbits tagged "#{@task_tag}" and report how many would be
+  migrated from the legacy string-data shape to the structured-data shape.
+  Makes no writes.
+  """
+  def diagnose_task_shape do
+    scan_task_shape() |> summarise_task_shape()
+  end
+
+  @doc """
+  Apply the task-shape migration. Legacy tidbits get their `data` string
+  wrapped into the new map; already-migrated tidbits are left alone.
+
+  Options:
+    * `:dry_run` — if true, log what would change without writing.
+  """
+  def treat_task_shape(opts \\ []) do
+    dry_run = Keyword.get(opts, :dry_run, false)
+    plan = scan_task_shape()
+
+    if plan.fixes == [] do
+      Logger.info("[Doctor/task_shape] Nothing to fix — all #{plan.total} task tidbits already migrated")
+    end
+
+    applied =
+      Enum.reduce(plan.fixes, 0, fn %{uuid: uuid, new_data: new_data}, count ->
+        if dry_run do
+          Logger.info("[Doctor/task_shape] WOULD MIGRATE #{String.slice(uuid, 0, 8)}")
+          count
+        else
+          json = Jason.encode!(new_data)
+
+          {1, _} =
+            from(t in Tidbit, where: t.uuid == ^uuid)
+            |> Repo.update_all(set: [data: json])
+
+          count + 1
+        end
+      end)
+
+    Logger.info(
+      "[Doctor/task_shape] Done: #{applied}/#{length(plan.fixes)} tidbits " <>
+        "#{if dry_run, do: "would be", else: "were"} migrated, " <>
+        "#{plan.already_structured} already structured, #{length(plan.skipped)} skipped"
+    )
+
+    summarise_task_shape(plan) |> Map.put(:applied, applied)
+  end
+
+  defp scan_task_shape do
+    # Pre-load UUIDs tagged as tasks, then fetch their rows. Avoids hydrating
+    # the full wiki for the scan.
+    task_uuids =
+      Repo.all(from(tg in Tag, where: tg.tag == ^@task_tag, select: tg.tidbit_uuid))
+      |> MapSet.new()
+
+    rows =
+      from(t in Tidbit,
+        where: t.uuid in ^MapSet.to_list(task_uuids) and t.deleted == false,
+        select: %{uuid: t.uuid, data: t.data}
+      )
+      |> Repo.all()
+
+    {fixes, skipped, already} =
+      Enum.reduce(rows, {[], [], 0}, fn row, {fixes, skipped, already} ->
+        case classify_task_data(row.data) do
+          {:structured, _} ->
+            {fixes, skipped, already + 1}
+
+          {:migrate, description} ->
+            new_data = %{
+              "description" => description,
+              "created_in_cycle" => nil,
+              "plans_at_creation" => %{},
+              "history" => []
+            }
+
+            {[%{uuid: row.uuid, new_data: new_data} | fixes], skipped, already}
+
+          {:skip, reason} ->
+            {fixes, [%{uuid: row.uuid, reason: reason} | skipped], already}
+        end
+      end)
+
+    %{total: length(rows), fixes: fixes, skipped: skipped, already_structured: already}
+  end
+
+  # The raw data column is always a JSON string (see WikiSqlite.encode_data/1).
+  # Decode, then classify by the decoded shape.
+  defp classify_task_data(json) when is_binary(json) do
+    case Jason.decode(json) do
+      # Legacy: data was a bare string, Jason-encoded as a JSON string literal.
+      {:ok, description} when is_binary(description) ->
+        {:migrate, description}
+
+      # Already-structured: check the required keys are present.
+      {:ok, %{} = map} ->
+        if Enum.all?(@task_data_keys, &Map.has_key?(map, &1)) do
+          {:structured, map}
+        else
+          # It's a map but missing required keys — treat as skip rather than
+          # destructively rewrite, so we don't nuke fields added by some
+          # other code path we haven't accounted for.
+          {:skip, "data is a map but missing expected keys: #{inspect(@task_data_keys -- Map.keys(map))}"}
+        end
+
+      {:ok, other} ->
+        {:skip, "data decoded to unexpected shape: #{inspect(other, limit: 3)}"}
+
+      {:error, _} ->
+        {:skip, "data is not valid JSON"}
+    end
+  end
+
+  defp classify_task_data(_), do: {:skip, "data is not a binary"}
+
+  defp summarise_task_shape(plan) do
+    %{
+      total: plan.total,
+      already_structured: plan.already_structured,
+      will_migrate: length(plan.fixes),
+      skipped: length(plan.skipped),
       skipped_rows: plan.skipped
     }
   end
