@@ -840,19 +840,17 @@ defmodule Memelex.Agents.Behaviour do
       defp next_phase(:adapt), do: :perceive
       defp next_phase(:calibrate), do: :perceive
 
-      defp should_auto_continue?(%Agent{run_policy: rp}, completed_phase, state) do
-        # Check if we should pause after this phase (Next button behavior)
+      defp should_auto_continue?(%Agent{}, _completed_phase, state) do
+        # Check if we should pause after this phase (Step Phase / Next button)
         if state.runtime.pause_after_phase do
           state = update_runtime(state, %{pause_after_phase: false, execution_status: :paused, play_speed: nil})
           Logger.info("#{__MODULE__} pausing after phase (Next mode)")
           {false, state}
         else
-          result = case state.runtime.execution_status do
-            :playing ->
-              Map.get(rp || %{}, next_phase(completed_phase), :await_approval) == :auto
-            _ ->
-              false
-          end
+          # Run mode = always continue. Step/Step Phase never reach here
+          # (they set pause_after_phase which triggers above). Per-phase
+          # run_policy is no longer consulted — Run means autonomous.
+          result = state.runtime.execution_status == :playing
           {result, state}
         end
       end
@@ -2001,11 +1999,11 @@ defmodule Memelex.Agents.Behaviour do
               Logger.info("Play: auto-approving step #{next_id}")
               handle_cast({:approve_step, next_id}, state)
 
-            # All steps done — pause to let user review before moving to next phase
+            # All steps done — finalize the phase and continue to the next one.
+            # Run mode means autonomous — no human gate between phases.
             step_queue != nil and step_index != nil and step_index >= length(step_queue) ->
-              Logger.info("Play: all steps done, pausing for review (click Step or Next to advance)")
-              state = update_runtime(state, %{execution_status: :paused, play_speed: nil})
-              {:noreply, state}
+              Logger.info("Play: all steps done, finalizing phase and continuing")
+              handle_cast(:finish_phase, state)
 
             # Not in step mode yet — nudge to enter
             step_queue == nil ->
