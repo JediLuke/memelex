@@ -912,14 +912,19 @@ defmodule Memelex.Agents.Behaviour do
       end
       defoverridable halt_on_step_failure?: 0
 
-      defp run_sanity_check(step_id, result) do
+      defp run_sanity_check(step_id, result, state \\ nil) do
         if sanity_check_enabled?() do
           result_str = inspect(result, limit: 1000, printable_limit: 2000)
 
+          # Get run_id and phase from state.runtime (GenServer context)
+          {run_id, phase} = case state do
+            %{runtime: r} -> {r.step_run_id || r.cycle_run_id, r.step_phase}
+            _ -> {nil, nil}
+          end
+
           # Verdict file — LLM writes PASS or FAIL here, we read deterministically
-          verdict_path = sanity_check_verdict_path(step_id)
+          verdict_path = sanity_check_verdict_path(step_id, run_id, phase)
           File.mkdir_p!(Path.dirname(verdict_path))
-          # Clear any stale verdict from a prior run
           File.rm(verdict_path)
 
           prompt = @sanity_check_prompt
@@ -945,13 +950,11 @@ defmodule Memelex.Agents.Behaviour do
                 true -> {:pass, "file written but unclear: #{String.slice(content, 0, 50)}"}
               end
             {:error, :enoent} ->
-              # LLM didn't write the file — pass by default (don't block work)
               Logger.warning("Sanity check for #{step_id}: verdict file not written — passing")
               {:pass, "no verdict file"}
           end
 
-          # Persist full audit record next to the step logs
-          persist_sanity_check(step_id, verdict, result_str)
+          persist_sanity_check(step_id, verdict, result_str, run_id, phase)
 
           case verdict do
             {:pass, text} ->
@@ -966,23 +969,19 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      defp sanity_check_verdict_path(step_id) do
-        run_id = Process.get(:step_run_id) || "unknown"
-        phase = Process.get(:step_phase) || "unknown"
+      defp sanity_check_verdict_path(step_id, run_id, phase) do
         log_dir = step_log_dir()
         if log_dir do
-          Path.join([log_dir, run_id, to_string(phase), "#{step_id}_sanity_verdict.txt"])
+          Path.join([log_dir, run_id || "current", to_string(phase || "unknown"), "#{step_id}_sanity_verdict.txt"])
         else
           Path.join([System.tmp_dir!(), "sanity_check_#{step_id}_#{System.monotonic_time()}.txt"])
         end
       end
 
-      defp persist_sanity_check(step_id, {verdict_atom, response_text}, result_str) do
-        run_id = Process.get(:step_run_id)
-        phase = Process.get(:step_phase)
+      defp persist_sanity_check(step_id, {verdict_atom, response_text}, result_str, run_id, phase) do
         log_dir = step_log_dir()
-        if log_dir && run_id && phase do
-          dir = Path.join([log_dir, run_id, to_string(phase)])
+        if log_dir do
+          dir = Path.join([log_dir, run_id || "current", to_string(phase || "unknown")])
           File.mkdir_p!(dir)
           path = Path.join(dir, "#{step_id}_sanity_check.json")
           data = %{
@@ -1611,7 +1610,7 @@ defmodule Memelex.Agents.Behaviour do
             end
 
             # Sanity check: local LLM reviews the result for false positives
-            case run_sanity_check(step_id, step_result) do
+            case run_sanity_check(step_id, step_result, state) do
               {:fail, review} ->
                 # Convert to error — existing retry logic handles it
                 handle_step_task_result(
@@ -1977,7 +1976,7 @@ defmodule Memelex.Agents.Behaviour do
             end
 
             # Sanity check: local LLM reviews the result for false positives
-            case run_sanity_check(step_id, substep_result) do
+            case run_sanity_check(step_id, substep_result, state) do
               {:fail, review} ->
                 handle_substep_task_result(
                   {:error, "Sanity check failed: #{review}"},
