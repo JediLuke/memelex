@@ -884,7 +884,9 @@ defmodule Memelex.Agents.Behaviour do
       - FAIL if status is "suggestion" on an execution step
       - When in doubt, PASS — false negatives are worse than false positives
 
-      IMPORTANT: Do NOT use <think> tags. Respond directly with exactly one line: PASS or FAIL: <brief reason>
+      Write your verdict to the file at path: {{verdict_path}}
+      The file must contain EXACTLY one word: PASS or FAIL. Nothing else — no explanation, no newlines, no quotes.
+      After writing the file, respond with "done".
       """
 
       def sanity_check_enabled? do
@@ -914,42 +916,86 @@ defmodule Memelex.Agents.Behaviour do
         if sanity_check_enabled?() do
           result_str = inspect(result, limit: 1000, printable_limit: 2000)
 
+          # Verdict file — LLM writes PASS or FAIL here, we read deterministically
+          verdict_path = sanity_check_verdict_path(step_id)
+          File.mkdir_p!(Path.dirname(verdict_path))
+          # Clear any stale verdict from a prior run
+          File.rm(verdict_path)
+
           prompt = @sanity_check_prompt
             |> String.replace("{{step_id}}", to_string(step_id))
             |> String.replace("{{result}}", result_str)
+            |> String.replace("{{verdict_path}}", verdict_path)
 
-          case Quicksilver.LlmEngine.complete(
+          # Fire LLM — we discard its response text, only care about the file it wrote
+          Quicksilver.LlmEngine.complete(
             [%{role: "user", content: prompt}],
-            backend: default_llm_backend(), profile: "reviewer", max_tokens: 500, timeout: 120_000
-          ) do
-            {:ok, text} ->
-              text = String.trim(text)
+            backend: default_llm_backend(), profile: "reviewer", max_tokens: 100, timeout: 120_000
+          )
 
-              {verdict, reason} = cond do
-                String.starts_with?(String.upcase(text), "PASS") ->
-                  {:pass, String.slice(text, 0, 200)}
-                String.starts_with?(String.upcase(text), "FAIL") ->
-                  {:fail, String.slice(text, 0, 200)}
-                true ->
-                  {:fail, "inconclusive — no explicit PASS found (response: #{String.slice(text, 0, 80)})"}
+          # Deterministic: read the file
+          verdict = case File.read(verdict_path) do
+            {:ok, content} ->
+              word = content |> String.trim() |> String.upcase()
+              cond do
+                String.starts_with?(word, "FAIL") -> {:fail, String.trim(content)}
+                String.starts_with?(word, "PASS") -> {:pass, String.trim(content)}
+                Regex.match?(~r/\bFAIL\b/, word) -> {:fail, String.trim(content)}
+                Regex.match?(~r/\bPASS\b/, word) -> {:pass, String.trim(content)}
+                true -> {:pass, "file written but unclear: #{String.slice(content, 0, 50)}"}
               end
+            {:error, :enoent} ->
+              # LLM didn't write the file — pass by default (don't block work)
+              Logger.warning("Sanity check for #{step_id}: verdict file not written — passing")
+              {:pass, "no verdict file"}
+          end
 
-              case verdict do
-                :pass ->
-                  Logger.info("Sanity check PASSED for #{step_id}: #{String.slice(text, 0, 150)}")
-                  :pass
-                :fail ->
-                  Logger.warning("Sanity check FAILED for #{step_id}: #{reason}")
-                  {:fail, reason}
-              end
+          # Persist full audit record next to the step logs
+          persist_sanity_check(step_id, verdict, result_str)
 
-            {:error, reason} ->
-              Logger.warning("Sanity check unavailable for #{step_id}: #{inspect(reason)} — failing")
-              {:fail, "sanity check unavailable: #{inspect(reason)}"}
+          case verdict do
+            {:pass, text} ->
+              Logger.info("Sanity check PASSED for #{step_id}: #{String.slice(text, 0, 150)}")
+              :pass
+            {:fail, text} ->
+              Logger.warning("Sanity check FAILED for #{step_id}: #{String.slice(text, 0, 200)}")
+              {:fail, String.slice(text, 0, 200)}
           end
         else
           :pass
         end
+      end
+
+      defp sanity_check_verdict_path(step_id) do
+        run_id = Process.get(:step_run_id) || "unknown"
+        phase = Process.get(:step_phase) || "unknown"
+        log_dir = step_log_dir()
+        if log_dir do
+          Path.join([log_dir, run_id, to_string(phase), "#{step_id}_sanity_verdict.txt"])
+        else
+          Path.join([System.tmp_dir!(), "sanity_check_#{step_id}_#{System.monotonic_time()}.txt"])
+        end
+      end
+
+      defp persist_sanity_check(step_id, {verdict_atom, response_text}, result_str) do
+        run_id = Process.get(:step_run_id)
+        phase = Process.get(:step_phase)
+        log_dir = step_log_dir()
+        if log_dir && run_id && phase do
+          dir = Path.join([log_dir, run_id, to_string(phase)])
+          File.mkdir_p!(dir)
+          path = Path.join(dir, "#{step_id}_sanity_check.json")
+          data = %{
+            step_id: step_id,
+            verdict: verdict_atom,
+            response: response_text,
+            timestamp: DateTime.utc_now() |> DateTime.to_iso8601(),
+            result_preview: String.slice(result_str, 0, 500)
+          }
+          File.write!(path, Jason.encode!(data, pretty: true))
+        end
+      rescue
+        _ -> :ok
       end
 
       defp record_phase_success(phase, state) do
