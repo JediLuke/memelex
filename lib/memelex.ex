@@ -1,9 +1,10 @@
 defmodule Memelex do
   use Boundary,
     exports: [
-      My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings,
+      My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings, My.Projects,
       Environment, TidBit,
-      Lib.Structs.MemexConcepts.V01.Agent
+      Lib.Structs.MemexConcepts.V01.Agent,
+      Lib.Structs.MemexConcepts.V02.Project
     ],
     check: [out: false]
 

@@ -894,6 +894,22 @@ defmodule Memelex.Agents.Behaviour do
       end
       defoverridable sanity_check_enabled?: 0
 
+      @doc """
+      Whether the agent should halt on step failure (after max retries) in Run mode.
+      Default: false — record the failure and continue to the next step. Adapt phase
+      can analyze failures and self-correct.
+      Override to `true` for agents where any step failure is critical.
+      Also configurable via agent config: `"halt_on_fail" => true`.
+      """
+      def halt_on_step_failure? do
+        case tidbit() do
+          %Memelex.TidBit{data: %Agent{config: config}} when is_map(config) ->
+            config["halt_on_fail"] == true
+          _ -> false
+        end
+      end
+      defoverridable halt_on_step_failure?: 0
+
       defp run_sanity_check(step_id, result) do
         if sanity_check_enabled?() do
           result_str = inspect(result, limit: 1000, printable_limit: 2000)
@@ -1430,54 +1446,111 @@ defmodule Memelex.Agents.Behaviour do
 
               {:noreply, state}
             else
-              # Walk/Run mode: auto-retry up to max, then skip and continue
-              if retry_count < @max_step_retries do
-                state = update_runtime(state, %{retries: Map.put(state.runtime.retries, retry_key, retry_count + 1)})
-                Logger.warning("Step #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
+              # Walk/Run mode: handle failures based on error type.
+              cond do
+                # ── Resource contention (timeout): exponential backoff, unlimited retries ──
+                # The work isn't wrong, the system is just busy. Back off and try again.
+                is_timeout_error?(reason) ->
+                  timeout_count = Map.get(state.runtime.retries, retry_key, 0) + 1
+                  state = update_runtime(state, %{retries: Map.put(state.runtime.retries, retry_key, timeout_count)})
 
-                retry_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
-                  "Retry #{retry_count + 1}/#{@max_step_retries + 1}")
-                state = update_runtime(state, %{step_summaries: retry_summaries})
+                  # Exponential backoff: 10s, 30s, 90s, 270s (capped at 5 min)
+                  delay = min(10_000 * :math.pow(3, timeout_count - 1) |> round(), 300_000)
+                  Logger.warning("Step #{step_id} timed out (attempt #{timeout_count}), backing off #{div(delay, 1000)}s")
 
-                broadcast_step_update(ag_state, %{
-                  phase: phase,
-                  status: :step_mode,
-                  steps: build_step_broadcast(step_specs, step_index, state.runtime, error: true, summaries: retry_summaries),
-                  findings: error_findings,
-                  step_results: step_context
-                }, state)
+                  retry_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
+                    "Timeout — backoff #{div(delay, 1000)}s (attempt #{timeout_count})")
+                  state = update_runtime(state, %{step_summaries: retry_summaries})
 
-                Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
-                {:noreply, state}
-              else
-                # Halt the agent — don't skip and continue. The user must decide.
-                Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — halting agent: #{inspect(reason)}")
+                  broadcast_step_update(ag_state, %{
+                    phase: phase, status: :step_mode,
+                    steps: build_step_broadcast(step_specs, step_index, state.runtime, error: true, summaries: retry_summaries),
+                    findings: error_findings, step_results: step_context
+                  }, state)
 
-                error_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
-                maybe_persist_step(phase, step_id, step_index, error_result, error_findings, state)
-                halt_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
-                  "HALTED (failed #{retry_count + 1}x)")
-                state = update_runtime(state, %{step_summaries: halt_summaries})
+                  Process.send_after(self(), {:auto_retry_step, step_id}, delay)
+                  {:noreply, state}
 
-                # Stop the agent speed so it doesn't keep cycling
-                case tidbit() do
-                  %Memelex.TidBit{data: %Agent{config: config}} = t ->
-                    new_config = Map.put(config || %{}, "speed", "stopped")
-                    Memelex.My.Wiki.modify(t, %{agent_config: new_config})
-                  _ -> :ok
-                end
-                state = update_runtime(state, %{slow_run: false})
+                # ── Regular error with retries remaining: retry quickly ──
+                retry_count < @max_step_retries ->
+                  state = update_runtime(state, %{retries: Map.put(state.runtime.retries, retry_key, retry_count + 1)})
+                  Logger.warning("Step #{step_id} failed (attempt #{retry_count + 1}/#{@max_step_retries + 1}), retrying in 3s: #{inspect(reason)}")
 
-                broadcast_step_update(ag_state, %{
-                  phase: phase,
-                  status: :step_error,
-                  steps: build_step_broadcast(step_specs, step_index, state.runtime, error: true, summaries: halt_summaries),
-                  findings: error_findings,
-                  step_results: step_context,
-                  error_step: step_id
-                }, state)
+                  retry_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
+                    "Retry #{retry_count + 1}/#{@max_step_retries + 1}")
+                  state = update_runtime(state, %{step_summaries: retry_summaries})
 
-                {:noreply, state}
+                  broadcast_step_update(ag_state, %{
+                    phase: phase, status: :step_mode,
+                    steps: build_step_broadcast(step_specs, step_index, state.runtime, error: true, summaries: retry_summaries),
+                    findings: error_findings, step_results: step_context
+                  }, state)
+
+                  Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
+                  {:noreply, state}
+
+                # ── Max retries exhausted ──
+                # Default: record failure and continue (adapt learns from it).
+                # If halt_on_step_failure?() returns true, halt instead.
+                true ->
+                  if halt_on_step_failure?() do
+                    Logger.error("Step #{step_id} failed after #{retry_count + 1} attempts — halting agent: #{inspect(reason)}")
+
+                    halt_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
+                    maybe_persist_step(phase, step_id, step_index, halt_result, error_findings, state)
+                    halt_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
+                      "HALTED (failed #{retry_count + 1}x)")
+                    state = update_runtime(state, %{step_summaries: halt_summaries})
+
+                    case tidbit() do
+                      %Memelex.TidBit{data: %Agent{config: config}} = t ->
+                        new_config = Map.put(config || %{}, "speed", "stopped")
+                        Memelex.My.Wiki.modify(t, %{agent_config: new_config})
+                      _ -> :ok
+                    end
+                    state = update_runtime(state, %{slow_run: false})
+
+                    broadcast_step_update(ag_state, %{
+                      phase: phase, status: :step_error,
+                      steps: build_step_broadcast(step_specs, step_index, state.runtime, error: true, summaries: halt_summaries),
+                      findings: error_findings, step_results: step_context, error_step: step_id
+                    }, state)
+
+                    {:noreply, state}
+                  else
+                  Logger.warning("Step #{step_id} failed after #{retry_count + 1} attempts — recording failure and continuing: #{inspect(reason)}")
+
+                  failed_result = %{status: :failed, error: inspect(reason), attempts: retry_count + 1}
+                  maybe_persist_step(phase, step_id, step_index, failed_result, error_findings, state)
+
+                  new_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
+                    "FAILED (#{retry_count + 1}x) — continuing")
+                  new_index = step_index + 1
+                  new_context = Map.put(step_context, step_id, failed_result)
+
+                  state = update_runtime(state, %{
+                    step_index: new_index,
+                    step_summaries: new_summaries,
+                    step_context: new_context
+                  })
+
+                  if new_index >= length(step_queue) do
+                    broadcast_step_update(ag_state, %{
+                      phase: phase, status: :awaiting_review,
+                      steps: build_step_broadcast(step_specs, new_index, state.runtime, summaries: new_summaries),
+                      findings: error_findings, step_results: new_context
+                    }, state)
+                    maybe_schedule_slow_run_advance(state)
+                  else
+                    broadcast_step_update(ag_state, %{
+                      phase: phase, status: :step_mode,
+                      steps: build_step_broadcast(step_specs, new_index, state.runtime, summaries: new_summaries),
+                      findings: error_findings, step_results: new_context
+                    }, state)
+                    maybe_schedule_slow_run_advance(state)
+                  end
+                  {:noreply, state}
+                  end # halt_on_step_failure? if/else
               end
             end
 
@@ -2084,7 +2157,7 @@ defmodule Memelex.Agents.Behaviour do
           step_findings = r.step_findings || []
           new_summaries = Map.put(r.step_summaries || %{}, step_id, "(skipped)")
           new_index = step_index + 1
-          new_context = Map.put(step_context, step_id, :skipped)
+          new_context = Map.put(step_context, step_id, %{status: :skipped})
 
           state = update_runtime(state, %{
             step_index: new_index,
@@ -2099,6 +2172,7 @@ defmodule Memelex.Agents.Behaviour do
               findings: step_findings,
               step_results: new_context
             }, state)
+            maybe_schedule_slow_run_advance(state)
           else
             broadcast_step_update(ag_state, %{
               phase: phase, status: :step_mode,
@@ -2613,6 +2687,13 @@ defmodule Memelex.Agents.Behaviour do
         # in a cycle. It's cleared explicitly when the cycle ends (adapt→perceive)
         # or on start_over.
       end
+
+      defp is_timeout_error?(:request_timeout), do: true
+      defp is_timeout_error?(:checkout_timeout), do: true
+      defp is_timeout_error?(:pool_exhausted), do: true
+      defp is_timeout_error?({:shutdown, :request_timeout}), do: true
+      defp is_timeout_error?(reason) when is_binary(reason), do: String.contains?(reason, "timeout")
+      defp is_timeout_error?(_), do: false
 
       defp next_phase(:perceive), do: :plan
       defp next_phase(:plan), do: :act
@@ -4236,6 +4317,17 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def find_or_create_log_tidbit(%Memelex.TidBit{meta: []} = agent_t) do
+        Logger.debug(
+          "#{__MODULE__} no log found for agent #{inspect(agent_t.title)}, creating one now..."
+        )
+
+        create_new_log_tidbit(agent_t)
+      end
+
+      # Wiki round-trip through SQLite serializes a default `meta: []` as `meta: [%{}]`.
+      # Treat that as "no log yet" — same as the empty-list clause above.
+      def find_or_create_log_tidbit(%Memelex.TidBit{meta: [m]} = agent_t)
+          when is_map(m) and map_size(m) == 0 do
         Logger.debug(
           "#{__MODULE__} no log found for agent #{inspect(agent_t.title)}, creating one now..."
         )
