@@ -387,46 +387,6 @@ defmodule Memelex.Environment do
     |> Enum.map(&Path.join(dir, &1))
   end
 
-  # defp compile_and_load_file(file_path) do
-  #   case File.read(file_path) do
-  #     {:ok, source_code} ->
-  #       case Code.compile_string(source_code, file_path) do
-  #         {module, _bytecode} ->
-  #           Logger.info("Successfully loaded: #{module}...")
-  #           # If you want to load the compiled module, use Code.load_binary
-  #           # However, compiling with compile_string automatically loads the module, so it's not necessary in most cases
-  #           :ok
-
-  #         error ->
-  #           Logger.error("Error compiling: #{file_path}, #{inspect(error)}")
-  #           {:error, error}
-  #       end
-
-  #     error ->
-  #       Logger.error("Could not open file: #{file_path}, #{inspect(error)}")
-  #       {:error, error}
-  #   end
-  # end
-
-  defp compile_and_load_file(file_path) do
-    # TODO might even need try/catch here...
-    case Code.compile_file(file_path) do
-      [{module, _bytecode}] ->
-        Logger.debug("Successfully loaded: #{module}...")
-        :ok
-
-        # {:error, error_tuples} ->
-        #   Enum.each(error_tuples, fn {_, error_msg} ->
-        #     Logger.error("Error compiling: #{file_path}, #{error_msg}")
-        #   end)
-
-        #   {:error, error_tuples}
-
-        # :error ->
-        #   Logger.error("Unknown error compiling: #{file_path}")
-        #   {:error, :unknown}
-    end
-  end
 
   # def new_modz_file(env_name) do
   #   new_my_modz = Memelex.Utils.GenerateMyModz.new(%{name: env_name})

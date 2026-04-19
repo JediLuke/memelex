@@ -3,6 +3,8 @@ defmodule Memelex do
     exports: [
       My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings, My.Projects, My.Books,
       Environment, TidBit,
+      Utils.ToolBag,
+      Agents.Supervisor,
       Lib.Structs.MemexConcepts.V01.Agent,
       Lib.Structs.MemexConcepts.V01.Book,
       Lib.Structs.MemexConcepts.V01.BookChapter,

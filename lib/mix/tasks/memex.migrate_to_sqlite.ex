@@ -1,4 +1,6 @@
 defmodule Mix.Tasks.Memex.MigrateToSqlite do
+  use Boundary, classify_to: Memelex
+
   @moduledoc """
   Migrate a memex from tidbit-db.json to wiki.db (SQLite).
 

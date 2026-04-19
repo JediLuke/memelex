@@ -104,9 +104,6 @@ defmodule Memelex.Lib.Structs.MemexConcepts.V01.Agent do
     sit_rep_updated_at: nil
   ]
 
-  # NOTE this has to go *after* we've defined the struct
-  use Memelex.Utils.JsonEncodable
-
   def new(%{"name" => name} = args) when is_binary(name) do
     {status, default_policy} = case args["status"] do
       nil -> {:inactive, @default_run_policy}

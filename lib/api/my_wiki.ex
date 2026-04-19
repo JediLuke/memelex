@@ -105,9 +105,7 @@ defmodule Memelex.My.Wiki do
   def find_one!(query) do
     case find_one(query) do
       {:ok, {:ok, %Memelex.TidBit{} = tidbit}} -> tidbit
-      {:ok, [%Memelex.TidBit{} = tidbit]} -> tidbit
       {:ok, []} -> raise "Could not find a TidBit with query: #{inspect(query)}."
-      {:ok, {:error, reason}} -> raise "Could not find a TidBit: #{reason}"
     end
   end
 
