@@ -343,6 +343,11 @@ defmodule Memelex.TidBit do
     %{tidbit | history: new_history}
   end
 
+  def modify(%__MODULE__{} = tidbit, %{append_history_entry: entry}) when is_map(entry) do
+    stamped = Map.put_new_lazy(entry, :timestamp, fn -> DateTime.utc_now() end)
+    %{tidbit | history: (tidbit.history || []) ++ [stamped]}
+  end
+
   # Full-data update for agent tidbits — used by save_state/1 to persist the entire Agent struct
   def modify(%__MODULE__{data: %Agent{}} = tidbit, %{data: %Agent{} = new_agent}) do
     %{tidbit | data: new_agent}
