@@ -13,7 +13,6 @@ defmodule Memelex.My.Books do
   without knowing the book UUID upfront.
   """
 
-  alias Memelex.WikiServer
   alias Memelex.Lib.Structs.MemexConcepts.V01.Book
   alias Memelex.Lib.Structs.MemexConcepts.V01.BookChapter
 
@@ -67,8 +66,8 @@ defmodule Memelex.My.Books do
   # ── Queries ─────────────────────────────────────────────────────
 
   def all do
-    {:ok, wiki} = GenServer.call(WikiServer, :list_all_tidbits)
-    wiki |> Enum.filter(fn tidbit -> "my_books" in (tidbit.tags || []) end)
+    Memelex.My.Wiki.all()
+    |> Enum.filter(fn tidbit -> "my_books" in (tidbit.tags || []) end)
   end
 
   def list do
@@ -102,9 +101,7 @@ defmodule Memelex.My.Books do
   Cheap — queries by the "book:<slug>" tag.
   """
   def chapters_for(book_slug) when is_binary(book_slug) do
-    {:ok, wiki} = GenServer.call(WikiServer, :list_all_tidbits)
-
-    wiki
+    Memelex.My.Wiki.all()
     |> Enum.filter(fn t ->
       tags = t.tags || []
       "my_books_chapter" in tags and "book:#{book_slug}" in tags

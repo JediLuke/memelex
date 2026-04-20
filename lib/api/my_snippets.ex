@@ -13,8 +13,7 @@ defmodule Memelex.My.Snippets do
   end
 
   def list do
-    {:ok, wiki} = GenServer.call(WikiManager, :list_all_tidbits)
-    wiki |> Enum.filter(&is_snippet?/1)
+    Memelex.My.Wiki.all() |> Enum.filter(&is_snippet?/1)
   end
 
   # def open(%{type: ["external", "textfile"], data: %{"filepath" => filepath}}) do

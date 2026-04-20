@@ -83,10 +83,7 @@ defmodule Memelex.My.Collections do
 
   # this should return all TidBits of type "collection" but filter out sub-collections
   def all do
-    # TODO don't copyu entire wiki back here, do this inside the WikiServer process
-    {:ok, wiki} = GenServer.call(Memelex.WikiServer, :list_all_tidbits)
-
-    # TODO remove sub-sollections here
+    # TODO remove sub-collections here
     is_collection? = fn
       %{type: ["struct", Collection]} ->
         true
@@ -95,7 +92,7 @@ defmodule Memelex.My.Collections do
         false
     end
 
-    wiki |> Enum.filter(is_collection?)
+    Memelex.My.Wiki.all() |> Enum.filter(is_collection?)
   end
 
   def all(opts) when opts in [:title, :t] do
@@ -112,11 +109,11 @@ defmodule Memelex.My.Collections do
 
     # put something in the metadata of the TidBit we're adding, about being part of a collection
     {:ok, _modified_t} =
-      GenServer.call(Memelex.WikiServer, {:modify_tidbit, t, {:part_of_collection, collection_t}})
+      Memelex.My.Wiki.update(t, {:part_of_collection, collection_t})
 
     # modify the collection to include the new item
     {:ok, modified_collection_t} =
-      GenServer.call(Memelex.WikiServer, {:modify_tidbit, collection_t, %{add_item_to_this_collection: t}})
+      Memelex.My.Wiki.update(collection_t, %{add_item_to_this_collection: t})
 
     modified_collection_t
   end

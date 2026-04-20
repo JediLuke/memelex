@@ -2,12 +2,19 @@ defmodule Memelex.My.Wiki do
   @moduledoc """
   W.I.K.I. = What I Know is...
 
-  Public API for the wiki. Backed by SQLite via `Memelex.WikiSqlite` / the
-  `Memelex.Repo` Ecto repository. Each memex lives in its own `wiki.db` file
-  at the root of the memex directory.
+  Public API for the wiki. Dispatches to a configured backend module via
+  `Memelex.WikiBackend` (behaviour); default backend is
+  `Memelex.WikiBackend.Sqlite`, which delegates to the Ecto-backed
+  `Memelex.WikiSqlite` layer. Each memex lives in its own `wiki.db` file at
+  the root of the memex directory.
   """
-  alias Memelex.WikiSqlite
+  alias Memelex.WikiBackend
   require Logger
+
+  # Resolve the configured backend once per call. Kept as a function rather
+  # than a module attribute so the config can be changed at runtime without
+  # recompiling this module.
+  defp backend, do: WikiBackend.current()
 
   @doc "Check if the Repo is alive and ready to accept calls."
   def available? do
@@ -35,17 +42,17 @@ defmodule Memelex.My.Wiki do
   def find(args), do: find_all(args)
 
   @doc "Return a list containing every single TidBit."
-  def all, do: WikiSqlite.all()
+  def all, do: backend().all([])
 
-  def all(query), do: WikiSqlite.find_all(query)
+  def all(query), do: backend().find_all(query)
 
-  def any(query), do: WikiSqlite.find_all(query)
+  def any(query), do: backend().find_all(query)
 
   def random, do: all() |> Enum.random()
 
   # Returns exactly one TidBit
-  def get(uuid) when is_binary(uuid), do: WikiSqlite.get(uuid)
-  def get(%{uuid: uuid}) when is_binary(uuid), do: WikiSqlite.get(uuid)
+  def get(uuid) when is_binary(uuid), do: backend().get(uuid)
+  def get(%{uuid: uuid}) when is_binary(uuid), do: backend().get(uuid)
 
   def get!(uuid) when is_binary(uuid), do: get!(%{uuid: uuid})
 
@@ -61,11 +68,11 @@ defmodule Memelex.My.Wiki do
 
   @doc """
   Apply a modification to an existing TidBit. Uses `Memelex.TidBit.modify/2`
-  to build the new version, then persists it via WikiSqlite.
+  to build the new version, then persists it via the configured backend.
   """
   def modify(%Memelex.TidBit{} = tidbit, updates) do
     modified = Memelex.TidBit.modify(tidbit, updates)
-    result = WikiSqlite.update(modified)
+    result = backend().update(modified)
     case result do
       {:ok, saved} -> Memelex.Fluxus.event({:tidbit_saved, saved})
       _ -> :ok
@@ -77,9 +84,9 @@ defmodule Memelex.My.Wiki do
   def update(%Memelex.TidBit{} = tidbit, updates), do: modify(tidbit, updates)
 
   def save(%Memelex.TidBit{} = t) do
-    result = case WikiSqlite.get(t.uuid) do
-      {:ok, _existing} -> WikiSqlite.update(t)
-      {:error, :not_found} -> WikiSqlite.create(t)
+    result = case backend().get(t.uuid) do
+      {:ok, _existing} -> backend().update(t)
+      {:error, :not_found} -> backend().create(t)
     end
     case result do
       {:ok, saved} -> Memelex.Fluxus.event({:tidbit_saved, saved})
@@ -96,7 +103,7 @@ defmodule Memelex.My.Wiki do
   end
 
   def find_one(query) do
-    case WikiSqlite.find_all(query) do
+    case backend().find_all(query) do
       [] -> {:ok, []}
       [t | _] -> {:ok, {:ok, t}}
     end
@@ -109,7 +116,7 @@ defmodule Memelex.My.Wiki do
     end
   end
 
-  def find_all(query), do: WikiSqlite.find_all(query)
+  def find_all(query), do: backend().find_all(query)
 
   # Shorthand for when all you want is the titles
   def find_all(query, key_opt) when key_opt in [:t, :title] do
@@ -212,11 +219,11 @@ defmodule Memelex.My.Wiki do
   def delete([]), do: :ok
 
   def delete([tidbit | rest]) do
-    WikiSqlite.delete(tidbit)
+    backend().delete(tidbit)
     delete(rest)
   end
 
-  def delete(query), do: WikiSqlite.delete(query)
+  def delete(query), do: backend().delete(query)
 
   @doc "Sync memex:// links found in a tidbit's content. Parses links and updates link/backlink references."
   def sync_links(%Memelex.TidBit{} = tidbit) do

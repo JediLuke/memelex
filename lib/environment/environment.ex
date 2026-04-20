@@ -82,6 +82,22 @@ defmodule Memelex.Environment do
   # the Application config to set that
   def get_env, do: get_environment()
 
+  @doc "Directory path for the currently-loaded memex, or `nil` if none."
+  def memex_directory do
+    case get_environment() do
+      %{memex_directory: dir} -> dir
+      _ -> nil
+    end
+  end
+
+  @doc "Backups directory path for the currently-loaded memex, or `nil`."
+  def backups_directory do
+    case get_environment() do
+      %{backups_directory: dir} -> dir
+      _ -> nil
+    end
+  end
+
   def get_environment do
     Application.get_env(:memelex, :environment)
     # TODO this should pull the whole Environment struct from ETS
@@ -345,10 +361,10 @@ defmodule Memelex.Environment do
     Logger.info("#{count} TidBits loaded from wiki.db")
     Memelex.Fluxus.event({:wiki_loaded, count})
 
-    # WikiServer is now a thin shim that delegates to the Repo — it exists
-    # only so legacy callers that `GenServer.call(WikiServer, ...)` keep working.
-    # TODO migrate those callers to Memelex.My.Wiki and remove this.
-    {:ok, _wiki_pid} = Memelex.WikiServer.start_link(memex_env)
+    # WikiServer has been retired. All wiki access now goes through
+    # Memelex.My.Wiki (public interface) which dispatches via the
+    # Memelex.WikiBackend behaviour to Memelex.WikiBackend.Sqlite by
+    # default. No middle-GenServer, no SPOF.
     {:ok, _wiki_pid} = Memelex.AgentHandler.start_link(memex_env)
 
     :environment_loading_complete

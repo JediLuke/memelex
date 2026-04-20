@@ -44,7 +44,7 @@ defmodule Memelex.My.Journal do
   def find_journal_entry(datetime) do
     tidbit_title = journal_page_title(datetime)
 
-    {:ok, tidbits} = Memelex.WikiServer |> GenServer.call(:list_all_tidbits)
+    tidbits = Memelex.My.Wiki.all()
 
     # look for todays journal entry in the Wiki
     # e.g. tagged "my_journal" & title is "Journal of JediLuke ~ Wednesday 29th of June, 2021")

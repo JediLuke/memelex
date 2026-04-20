@@ -22,9 +22,8 @@ defmodule Memelex.Behaviours.ApiModule do
       end
 
       def all do
-        # TODO don't use list_all & filter... do it inside WIkiServer
-        {:ok, tidbits} = GenServer.call(Memelex.WikiServer, :list_all_tidbits)
-        Enum.filter(tidbits, &Enum.member?(&1.tags, @tag))
+        Memelex.My.Wiki.all()
+        |> Enum.filter(&Enum.member?(&1.tags, @tag))
       end
 
       # defmacro __before_compile__(_) do

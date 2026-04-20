@@ -2,7 +2,6 @@ defmodule Memelex.My.TODOs do
   # A #TODO is any tidbit tagged with #TODO - there is always MetaData??
 
   # We should support #TODOs as maps, lists, or text - basically anything can be a #TODO
-  alias Memelex.WikiServer
 
   @tag "#TODO"
   def tag, do: @tag
@@ -133,9 +132,8 @@ defmodule Memelex.My.TODOs do
 
   @doc ~s(Fetch the whole list of all TODOs)
   def all do
-    # TODO don't use list_all & filter... do it inside WIkiServer
-    {:ok, tidbits} = GenServer.call(WikiServer, :list_all_tidbits)
-    Enum.filter(tidbits, &Enum.member?(&1.tags, @tag))
+    Memelex.My.Wiki.all()
+    |> Enum.filter(&Enum.member?(&1.tags, @tag))
   end
 
   def all(:t) do
@@ -559,11 +557,9 @@ defmodule Memelex.My.TODOs do
   end
 
   def random do
-    {:ok, tidbits} = GenServer.call(WikiServer, :list_all_tidbits)
-
     only_todos = fn tidbit -> tidbit.tags |> Enum.member?("#TODO") end
 
-    tidbits
+    Memelex.My.Wiki.all()
     |> Enum.filter(only_todos)
     |> Enum.random()
   end

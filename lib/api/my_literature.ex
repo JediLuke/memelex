@@ -18,10 +18,7 @@ defmodule Memelex.My.Literature do
   end
 
   def ideas do
-    {:ok, tidbits} =
-       GenServer.call(WikiManager, :list_all_tidbits)
-
-    tidbits
+    Memelex.My.Wiki.all()
     |> Enum.filter(
         fn(tidbit) ->
           tidbit.tags |> Enum.member?("my_literature")

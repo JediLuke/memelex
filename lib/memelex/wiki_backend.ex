@@ -1,0 +1,61 @@
+defmodule Memelex.WikiBackend do
+  @moduledoc """
+  Behaviour for tidbit storage backends — the *port* in a hexagonal /
+  ports-and-adapters sense.
+
+  `Memelex.My.Wiki` is the public interface; concrete storage is swappable by
+  configuring an adapter that implements this behaviour.
+
+  Current implementor:
+
+    * `Memelex.WikiBackend.Sqlite` — Ecto/SQLite-backed (default)
+
+  Additional adapters can be written when a concrete need arises (a test-only
+  in-memory backend, an alternative storage engine, etc.). The behaviour
+  exists so that swapping is a config change, not a grep-and-replace through
+  callers.
+
+  Backend selection is read from application config:
+
+      config :memelex, :wiki_backend, Memelex.WikiBackend.Sqlite
+
+  A backend is expected to be pure module dispatch — no GenServer in front,
+  no shared mutable state beyond what the storage layer itself provides.
+  SQLite handles concurrency natively; the in-memory backend uses whatever
+  scheme it chooses internally but must preserve the behaviour's semantics.
+  """
+
+  alias Memelex.TidBit
+
+  @type query :: keyword() | map()
+  @type uuid :: binary()
+  @type result(t) :: {:ok, t} | {:error, term()}
+
+  @doc "Return all tidbits. Accepts keyword options (e.g. `include_deleted: true`)."
+  @callback all(opts :: keyword()) :: [TidBit.t()]
+
+  @doc "Fetch a tidbit by UUID."
+  @callback get(uuid()) :: result(TidBit.t())
+
+  @doc "Filtered query. Accepts keyword or map (e.g. `[tagged: \"my_agents\"]`)."
+  @callback find_all(query()) :: [TidBit.t()]
+
+  @doc "Persist a brand-new tidbit."
+  @callback create(TidBit.t()) :: result(TidBit.t())
+
+  @doc "Persist an updated tidbit (upsert semantics — creates if missing)."
+  @callback update(TidBit.t()) :: result(TidBit.t())
+
+  @doc "Soft-delete a tidbit by struct or UUID."
+  @callback delete(TidBit.t() | uuid()) :: :ok | result(TidBit.t())
+
+  @doc """
+  Resolve the configured backend module.
+
+  Defaults to `Memelex.WikiBackend.Sqlite` when no config is set.
+  """
+  @spec current() :: module()
+  def current do
+    Application.get_env(:memelex, :wiki_backend, Memelex.WikiBackend.Sqlite)
+  end
+end

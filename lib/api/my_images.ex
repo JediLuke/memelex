@@ -94,8 +94,8 @@ defmodule Memelex.My.Images do
   List all image tidbits.
   """
   def all do
-    {:ok, tidbits} = GenServer.call(Memelex.WikiServer, :list_all)
-    Enum.filter(tidbits, &Enum.member?(&1.tags, @tag))
+    Memelex.My.Wiki.all()
+    |> Enum.filter(&Enum.member?(&1.tags, @tag))
   end
 
   @doc """

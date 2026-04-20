@@ -11,11 +11,7 @@ defmodule Memelex.Utils.ToolBag do
     params |> Map.merge(%{uuid: UUID.uuid4()})
   end
 
-  def memex_directory do
-    # TODO this should go through Memelex.Environment really...
-    {:ok, dir} = Memelex.WikiServer |> GenServer.call(:whats_the_current_memex_directory?)
-    dir
-  end
+  def memex_directory, do: Memelex.Environment.memex_directory()
 
   def text_snippets_directory do
     memex_directory() <> "/text_snippets"

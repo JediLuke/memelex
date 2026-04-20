@@ -65,9 +65,8 @@ defmodule Memelex.My.VoiceMemos do
   end
 
   def all do
-    # TODO don't use list_all & filter... do it inside WIkiServer
-    {:ok, tidbits} = GenServer.call(Memelex.WikiServer, :list_all)
-    Enum.filter(tidbits, &Enum.member?(&1.tags, @tag))
+    Memelex.My.Wiki.all()
+    |> Enum.filter(&Enum.member?(&1.tags, @tag))
   end
 
   def stop_recording do

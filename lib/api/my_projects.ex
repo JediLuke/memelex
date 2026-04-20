@@ -1,5 +1,4 @@
 defmodule Memelex.My.Projects do
-  alias Memelex.WikiServer
   alias Memelex.Lib.Structs.MemexConcepts.V01.Project
   alias Memelex.Lib.Structs.MemexConcepts.V02.Project, as: ProjectV2
 
@@ -38,8 +37,8 @@ defmodule Memelex.My.Projects do
   # ── Shared API ──────────────────────────────────────────────────
 
   def all do
-    {:ok, wiki} = GenServer.call(WikiServer, :list_all_tidbits)
-    wiki |> Enum.filter(fn tidbit -> "my_projects" in (tidbit.tags || []) end)
+    Memelex.My.Wiki.all()
+    |> Enum.filter(fn tidbit -> "my_projects" in (tidbit.tags || []) end)
   end
 
   def list do

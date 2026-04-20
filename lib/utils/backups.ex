@@ -5,20 +5,17 @@ defmodule Memelex.Utils.Backups do
   require Logger
 
   def perform_backup_procedure() do
-    # pre-flight check
-    with {:ok, backups_dir} <- GenServer.call(WikiManager, :whats_the_current_backups_directory?),
-                       true <- File.exists?(backups_dir)
-              do
-                perform_backup_procedure(:all_systems_go, backups_dir)
-              else
-                _error ->
-                  {:error, "Could not find the backups directory"}
-              end 
-    # if File.exists?(backups_directory()) do
-    #   perform_backup_procedure(:all_systems_go, backups_directory)
-    # else
-    #   {:error, "Could not find the backups directory"}
-    # end
+    case Memelex.Environment.backups_directory() do
+      dir when is_binary(dir) ->
+        if File.exists?(dir) do
+          perform_backup_procedure(:all_systems_go, dir)
+        else
+          {:error, "Could not find the backups directory"}
+        end
+
+      _ ->
+        {:error, "Could not find the backups directory"}
+    end
   end
 
   def perform_backup_procedure(:all_systems_go, backups_dir) do
@@ -101,8 +98,7 @@ defmodule Memelex.Utils.Backups do
   end
 
   def backup_records_file do
-    {:ok, dir} = WikiManager |> GenServer.call(:whats_the_current_memex_directory?)
-    dir <> "/backups.json"
+    Memelex.Environment.memex_directory() <> "/backups.json"
   end
 
   # def backups_directory do

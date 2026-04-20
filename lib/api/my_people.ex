@@ -15,9 +15,7 @@ defmodule Memelex.My.People do
 
   @doc ~s(Fetch the whole list of TODOs)
   def list do
-    {:ok, tidbits} = Memelex.WikiServer |> GenServer.call(:list_all_tidbits)
-
-    tidbits
+    Memelex.My.Wiki.all()
     |> Enum.filter(fn tidbit -> tidbit.type |> Enum.member?("person") end)
   end
 end
