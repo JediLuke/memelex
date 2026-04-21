@@ -214,6 +214,7 @@ defmodule Memelex.WikiSqlite do
       type: type_list,
       data: data,
       meta: decode_meta(row.meta),
+      history: decode_history(row.history),
       created: row.created,
       modified: row.modified,
       creator: row.creator,
@@ -513,6 +514,7 @@ defmodule Memelex.WikiSqlite do
       type: encode_type(t.type, t.data),
       data: encode_data(t.data),
       meta: encode_meta(t.meta),
+      history: encode_history(t.history),
       created: to_iso(t.created) || now_iso8601(),
       modified: to_iso(t.modified),
       creator: to_string_or_nil(t.creator),
@@ -542,6 +544,7 @@ defmodule Memelex.WikiSqlite do
   defp encode_type(other, _data), do: to_string(other)
 
   defp encode_data(%Agent{} = a), do: Jason.encode!(sanitize_agent_data(a))
+  defp encode_data(%_{} = struct), do: Jason.encode!(Map.from_struct(struct))
   defp encode_data(data) when is_binary(data), do: Jason.encode!(data)
   defp encode_data(data) when is_map(data) or is_list(data), do: Jason.encode!(data)
   defp encode_data(nil), do: "{}"
@@ -552,6 +555,41 @@ defmodule Memelex.WikiSqlite do
   defp encode_meta([m]) when is_map(m), do: Jason.encode!(m)
   defp encode_meta(m) when is_map(m), do: Jason.encode!(m)
   defp encode_meta(other), do: Jason.encode!(other)
+
+  defp encode_history(nil), do: "[]"
+  defp encode_history([]), do: "[]"
+  defp encode_history(list) when is_list(list), do: Jason.encode!(Enum.map(list, &normalize_history_entry/1))
+  defp encode_history(other), do: Jason.encode!(other)
+
+  defp normalize_history_entry(entry) when is_map(entry) do
+    Enum.into(entry, %{}, fn
+      {k, %DateTime{} = dt} -> {k, DateTime.to_iso8601(dt)}
+      {k, v} -> {k, v}
+    end)
+  end
+  defp normalize_history_entry(other), do: other
+
+  defp decode_history(nil), do: []
+  defp decode_history(""), do: []
+  defp decode_history(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, list} when is_list(list) -> Enum.map(list, &atomize_history_keys/1)
+      _ -> []
+    end
+  end
+  defp decode_history(_), do: []
+
+  defp atomize_history_keys(entry) when is_map(entry) do
+    Enum.into(entry, %{}, fn
+      {k, v} when is_binary(k) ->
+        case safe_existing_atom(k) do
+          nil -> {k, v}
+          atom -> {atom, v}
+        end
+      pair -> pair
+    end)
+  end
+  defp atomize_history_keys(other), do: other
 
   # Strip heavy fields (chat_history, history) before saving the agent's data column.
   # These live in their own tables and would be silently overwritten otherwise.
@@ -579,9 +617,12 @@ defmodule Memelex.WikiSqlite do
   defp save_tags(uuid, tags) do
     Repo.delete_all(from(tg in Tag, where: tg.tidbit_uuid == ^uuid))
 
-    rows = Enum.map(tags, fn tag ->
-      %{tidbit_uuid: uuid, tag: to_string(tag)}
-    end)
+    # Dedupe at the persistence boundary — the UNIQUE(tidbit_uuid, tag) schema
+    # constraint says tag lists are sets, so normalise to a set on write.
+    rows = tags
+      |> Enum.map(&to_string/1)
+      |> Enum.uniq()
+      |> Enum.map(fn tag -> %{tidbit_uuid: uuid, tag: tag} end)
 
     if rows != [], do: Repo.insert_all(Tag, rows)
     :ok

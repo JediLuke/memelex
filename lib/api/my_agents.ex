@@ -530,6 +530,12 @@ defmodule Memelex.My.Agents do
   @doc "Restart execution from a specific step."
   def restart_from_step(agent, step_id), do: cast_agent(agent, {:restart_from_step, step_id})
 
+  @doc """
+  Queue a brainstorm cycle for an agent. Sets `runtime.brainstorm_queued = true`;
+  the phase loop picks it up at the next natural break.
+  """
+  def trigger_brainstorm(agent), do: cast_agent(agent, :trigger_brainstorm)
+
   @doc "Emergency stop — kills agent process via supervisor. No graceful shutdown."
   def emergency_stop(%Memelex.TidBit{data: %Agent{config: %{"mfa" => {agent_mod, _, _}}}}) do
     case Process.whereis(agent_mod) do

@@ -42,6 +42,7 @@ defmodule Memelex.Agents.Runtime do
     run_speed: :run,             # legacy speed field
     slow_run: false,             # true when walking/running (vs stopped)
     pause_after_phase: false,    # set by :next_phase to pause after completion
+    brainstorm_queued: false,    # when true, schedule a brainstorm phase at next loop break
 
     # ── Cycle Tracking ──
     cycle_run_id: nil,           # shared across all phases in a cycle

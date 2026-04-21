@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Memex.MigrateToSqlite do
 
   Example:
 
-      mix memex.migrate_to_sqlite ~/memex/Telaranrhiod
+      mix memex.migrate_to_sqlite /path/to/source_memex
 
   Reads <memex_dir>/tidbit-db.json, creates <memex_dir>/wiki.db, populates all
   tables. Does NOT delete or modify the JSON file.

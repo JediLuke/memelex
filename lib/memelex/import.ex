@@ -88,22 +88,22 @@ defmodule Memelex.Import do
   The recommended flow, from an iex session with the target memex loaded:
 
       # 1. (Optional) See what's in the source
-      iex> Memelex.Import.preview("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.preview("/path/to/source_memex")
       %{tidbits: 1040, tidbits_by_type: %{...}, ...}
 
       # 2. Run preflight — raises on any hard conflict, reports soft ones
-      iex> Memelex.Import.preflight("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.preflight("/path/to/source_memex")
       {:ok, %{uuid_collisions: 0}}
 
       # 3. (Optional) Test on a single tidbit by UUID
-      iex> Memelex.Import.import_one("/home/luke/memex/Telaranrhiod", "<uuid>")
+      iex> Memelex.Import.import_one("/path/to/source_memex", "<uuid>")
       {:ok, %Memelex.TidBit{}}
 
       # 4. (Optional) Test a small batch first
-      iex> Memelex.Import.import_all("/home/luke/memex/Telaranrhiod", limit: 3)
+      iex> Memelex.Import.import_all("/path/to/source_memex", limit: 3)
 
       # 5. Run the full import
-      iex> Memelex.Import.import_all("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.import_all("/path/to/source_memex")
 
   If preflight surfaces hard conflicts, resolve them manually, then re-run
   preflight until it's clean, then run `import_all/2`.
@@ -133,7 +133,7 @@ defmodule Memelex.Import do
 
   ## Reusable for any memex
 
-  This module isn't Telaranrhiod-specific. Any other memex on disk can be
+  This module isn't source-memex-specific. Any other memex on disk can be
   imported the same way:
 
       Memelex.Import.import_all("/home/luke/memex/SomeOtherMemex")
@@ -164,9 +164,9 @@ defmodule Memelex.Import do
 
   ## Example
 
-      iex> Memelex.Import.preview("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.preview("/path/to/source_memex")
       %{
-        source_db: "/home/luke/memex/Telaranrhiod/wiki.db",
+        source_db: "/path/to/source_memex/wiki.db",
         source_tag: "telaranrhiod",
         tidbits: 1040,
         tidbits_by_type: %{"text" => 1026, "agent" => 6, ...},
@@ -223,7 +223,7 @@ defmodule Memelex.Import do
 
   ## Example
 
-      iex> Memelex.Import.preflight("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.preflight("/path/to/source_memex")
       [info] [Preflight] OK — no hard failures
       {:ok, %{uuid_collisions: 0}}
   """
@@ -426,13 +426,13 @@ defmodule Memelex.Import do
   ## Examples
 
       # Full import, single call
-      iex> Memelex.Import.import_all("/home/luke/memex/Telaranrhiod")
+      iex> Memelex.Import.import_all("/path/to/source_memex")
 
       # Test with first 3 tidbits
-      iex> Memelex.Import.import_all("/home/luke/memex/Telaranrhiod", limit: 3)
+      iex> Memelex.Import.import_all("/path/to/source_memex", limit: 3)
 
       # Data only, skip file copies
-      iex> Memelex.Import.import_all("/home/luke/memex/Telaranrhiod", copy_files: false)
+      iex> Memelex.Import.import_all("/path/to/source_memex", copy_files: false)
   """
   def import_all(source_memex_dir, opts \\ []) do
     source_dir = Path.expand(source_memex_dir)

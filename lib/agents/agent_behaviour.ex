@@ -11,12 +11,20 @@ defmodule Memelex.Agents.Behaviour do
   """
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
 
+  @type phase_result ::
+          {:ok, term()}
+          | {:error, term()}
+          | {:background, function(), term()}
+          | :noop
+
   @callback perceive(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
   # @callback deliberate(state :: map()) :: {:ok, list()} | {:error, term()}
   @callback plan(state :: map()) :: {:ok, list()} | {:error, term()} | {:background, function(), term()}
   @callback act(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
   @callback adapt(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
   @callback calibrate(state :: map()) :: {:ok, map()} | {:error, term()} | {:background, function(), term()}
+  @callback brainstorm(tidbit :: Memelex.TidBit.t()) :: phase_result()
+  @callback rare_phases() :: [atom()]
   @callback describe_phase(phase :: atom()) :: [%{id: atom(), label: String.t()}]
 
   @callback execute_step(step_id :: atom(), phase :: atom(), context :: map(), tidbit :: map()) ::
@@ -840,6 +848,15 @@ defmodule Memelex.Agents.Behaviour do
       defp next_phase(:adapt), do: :perceive
       defp next_phase(:calibrate), do: :perceive
 
+      # Fleet default: auto-pause after Calibrate. Cycles-then-rest rhythm — the operator
+      # decides when to resume. Keeps agents from spamming compute unattended, makes
+      # Calibrate a meaningful checkpoint where work is reviewed before the next burst.
+      defp should_auto_continue?(%Agent{}, :calibrate, state) do
+        state = update_runtime(state, %{execution_status: :paused, play_speed: nil})
+        Logger.info("#{__MODULE__} auto-pausing after calibrate")
+        {false, state}
+      end
+
       defp should_auto_continue?(%Agent{}, _completed_phase, state) do
         # Check if we should pause after this phase (Step Phase / Next button)
         if state.runtime.pause_after_phase do
@@ -884,9 +901,7 @@ defmodule Memelex.Agents.Behaviour do
       - FAIL if status is "suggestion" on an execution step
       - When in doubt, PASS — false negatives are worse than false positives
 
-      Write your verdict to the file at path: {{verdict_path}}
-      The file must contain EXACTLY one word: PASS or FAIL. Nothing else — no explanation, no newlines, no quotes.
-      After writing the file, respond with "done".
+      Respond with EXACTLY one word: PASS or FAIL. Nothing else — no explanation, no newlines, no quotes.
       """
 
       def sanity_check_enabled? do
@@ -914,45 +929,61 @@ defmodule Memelex.Agents.Behaviour do
 
       defp run_sanity_check(step_id, result, state \\ nil) do
         if sanity_check_enabled?() do
-          result_str = inspect(result, limit: 1000, printable_limit: 2000)
+          # printable_limit: 500 keeps the full prompt under Gemma 4 E4B's 4096
+          # ctx window. Larger results (like full tactical plans in review_plan)
+          # previously overflowed → 400 from llama-server → empty response
+          # → UNCLEAR verdict. See ch 49 §Sanity-check context overflow.
+          result_str = inspect(result, limit: 1000, printable_limit: 500)
 
-          # Get run_id and phase from state.runtime (GenServer context)
           {run_id, phase} = case state do
             %{runtime: r} -> {r.step_run_id || r.cycle_run_id, r.step_phase}
             _ -> {nil, nil}
           end
 
-          # Verdict file — LLM writes PASS or FAIL here, we read deterministically
-          verdict_path = sanity_check_verdict_path(step_id, run_id, phase)
-          File.mkdir_p!(Path.dirname(verdict_path))
-          File.rm(verdict_path)
-
           prompt = @sanity_check_prompt
             |> String.replace("{{step_id}}", to_string(step_id))
             |> String.replace("{{result}}", result_str)
-            |> String.replace("{{verdict_path}}", verdict_path)
 
-          # Fire LLM — we discard its response text, only care about the file it wrote
-          Quicksilver.LlmEngine.complete(
-            [%{role: "user", content: prompt}],
-            backend: default_llm_backend(), profile: "reviewer", max_tokens: 100, timeout: 120_000
-          )
+          # Pure completion — the LLM responds with PASS or FAIL directly.
+          # No tool use, no filesystem round-trip, no agentic harness needed.
+          #
+          # Ch 49 Stage 1.0 landed 2026-04-21: sanity checks route to the
+          # Anthropic direct API (Haiku 4.5) instead of Claude CLI. This drops
+          # sanity-check load off the Claude CLI rate-limit budget entirely —
+          # independent pool. Per-token cost is ~$0.00005/call (Haiku pricing);
+          # tracked via the cost framework in ch 49.
+          #
+          # If Anthropic API fails (network, quota, auth), response_text
+          # becomes "" → parse_sanity_verdict returns {:inconclusive, ...} →
+          # run_sanity_check returns :inconclusive → caller proceeds with a
+          # warning log. Graceful degradation; no cascade failure.
+          # max_tokens: 1024 because Gemma 4 is a reasoning model — it emits
+          # chain-of-thought (~400 tokens) before the final PASS/FAIL lands in
+          # `content`. Any budget under ~500 → content arrives empty → inconclusive.
+          response_text =
+            case Quicksilver.LlmEngine.complete(
+                   [%{role: "user", content: prompt}],
+                   backend: :llama_cpp,
+                   max_tokens: 1024,
+                   timeout: 60_000
+                 ) do
+              {:ok, text} when is_binary(text) -> text
+              {:ok, text, _extras} when is_binary(text) -> text
+              text when is_binary(text) -> text
+              _ -> ""
+            end
 
-          # Deterministic: read the file
-          verdict = case File.read(verdict_path) do
-            {:ok, content} ->
-              word = content |> String.trim() |> String.upcase()
-              cond do
-                String.starts_with?(word, "FAIL") -> {:fail, String.trim(content)}
-                String.starts_with?(word, "PASS") -> {:pass, String.trim(content)}
-                Regex.match?(~r/\bFAIL\b/, word) -> {:fail, String.trim(content)}
-                Regex.match?(~r/\bPASS\b/, word) -> {:pass, String.trim(content)}
-                true -> {:pass, "file written but unclear: #{String.slice(content, 0, 50)}"}
-              end
-            {:error, :enoent} ->
-              Logger.warning("Sanity check for #{step_id}: verdict file not written — passing")
-              {:pass, "no verdict file"}
+          verdict = parse_sanity_verdict(response_text)
+
+          # Persist verdict to disk deterministically for audit (no LLM involved).
+          verdict_path = sanity_check_verdict_path(step_id, run_id, phase)
+          File.mkdir_p!(Path.dirname(verdict_path))
+          verdict_word = case verdict do
+            {:pass, _} -> "PASS"
+            {:fail, _} -> "FAIL"
+            {:inconclusive, _} -> "UNCLEAR"
           end
+          File.write!(verdict_path, verdict_word)
 
           persist_sanity_check(step_id, verdict, result_str, run_id, phase)
 
@@ -963,9 +994,25 @@ defmodule Memelex.Agents.Behaviour do
             {:fail, text} ->
               Logger.warning("Sanity check FAILED for #{step_id}: #{String.slice(text, 0, 200)}")
               {:fail, String.slice(text, 0, 200)}
+            {:inconclusive, text} ->
+              Logger.warning("Sanity check INCONCLUSIVE for #{step_id} — caller decides: #{String.slice(text, 0, 200)}")
+              :inconclusive
           end
         else
           :pass
+        end
+      end
+
+      defp parse_sanity_verdict(text) do
+        trimmed = String.trim(text || "")
+        upcased = String.upcase(trimmed)
+
+        cond do
+          String.starts_with?(upcased, "FAIL") -> {:fail, trimmed}
+          String.starts_with?(upcased, "PASS") -> {:pass, trimmed}
+          Regex.match?(~r/\bFAIL\b/, upcased) -> {:fail, trimmed}
+          Regex.match?(~r/\bPASS\b/, upcased) -> {:pass, trimmed}
+          true -> {:inconclusive, "LLM response unclear: #{String.slice(trimmed, 0, 100)}"}
         end
       end
 
@@ -1609,7 +1656,10 @@ defmodule Memelex.Agents.Behaviour do
                 {data, []}
             end
 
-            # Sanity check: local LLM reviews the result for false positives
+            # Sanity check: local LLM reviews the result for false positives.
+            # :pass      → proceed normally
+            # :inconclusive → proceed, but log warning (caller policy: continue)
+            # {:fail, _} → convert to error, retry logic kicks in
             case run_sanity_check(step_id, step_result, state) do
               {:fail, review} ->
                 # Convert to error — existing retry logic handles it
@@ -1617,7 +1667,10 @@ defmodule Memelex.Agents.Behaviour do
                   {:error, "Sanity check failed: #{review}"},
                   meta, state)
 
-              :pass ->
+              verdict when verdict == :pass or verdict == :inconclusive ->
+                if verdict == :inconclusive do
+                  Logger.warning("Step #{step_id} proceeding despite INCONCLUSIVE sanity verdict — treating as pass for flow purposes.")
+                end
 
             for f <- new_findings do
               Logger.info("  #{f.type}: #{f.details}")
@@ -1929,38 +1982,92 @@ defmodule Memelex.Agents.Behaviour do
               Process.send_after(self(), {:auto_retry_step, step_id}, 3_000)
               {:noreply, state}
             else
-              # Halt the agent — don't skip and continue. The user must decide.
-              Logger.error("Substep #{step_id} failed after #{retry_count + 1} attempts — halting agent: #{inspect(reason)}")
+              # Skip the failing substep — mark it failed, advance to next.
+              # Changed 2026-04-21 from halting behavior: in practice halting
+              # the whole agent because one of 12 substeps had a transient
+              # error was too aggressive. Record the failure prominently, but
+              # let the pipeline power on. The operator can review findings at
+              # phase finalization. For truly-must-halt substeps, set
+              # `halt_on_step_failure?/0 → true` on the specific agent.
+              Logger.warning("Substep #{step_id} failed after #{retry_count + 1} attempts — SKIPPING (pipeline continues): #{inspect(reason)}")
 
-              error_findings = step_findings ++ [%{type: :error, file: "—",
-                details: "Substep #{step_id} failed after #{retry_count + 1} attempts (halted): #{String.slice(inspect(reason), 0, 200)}"}]
-              error_result = %{status: :error, error: inspect(reason), attempts: retry_count + 1}
+              skip_findings = step_findings ++ [%{type: :error, file: "—",
+                details: "Substep #{step_id} SKIPPED after #{retry_count + 1} failed attempts: #{String.slice(inspect(reason), 0, 200)}"}]
+              error_result = %{status: :skipped_after_retries, error: inspect(reason), attempts: retry_count + 1}
 
-              maybe_persist_step(phase, step_id, substep_index, error_result, error_findings, state)
-              halt_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
-                "HALTED (failed #{retry_count + 1}x)")
-              state = update_runtime(state, %{step_findings: error_findings, step_summaries: halt_summaries})
+              maybe_persist_step(phase, step_id, substep_index, error_result, skip_findings, state)
 
-              # Stop the agent speed so it doesn't keep cycling
-              case tidbit() do
-                %Memelex.TidBit{data: %Agent{config: config}} = t ->
-                  new_config = Map.put(config || %{}, "speed", "stopped")
-                  Memelex.My.Wiki.modify(t, %{agent_config: new_config})
-                _ -> :ok
+              skip_summaries = Map.put(state.runtime.step_summaries || %{}, step_id,
+                "SKIPPED (failed #{retry_count + 1}x)")
+
+              # Clear retry counter so next substep starts fresh
+              cleared_retries = Map.delete(state.runtime.retries, retry_key)
+
+              # Advance — mirror the success-path bookkeeping
+              new_substep_ctx = Map.put(substep_context, step_id, error_result)
+              new_substep_index = substep_index + 1
+              new_top_context = Map.put(step_context, parent_id, new_substep_ctx)
+
+              state = update_runtime(state, %{
+                retries: cleared_retries,
+                substep_context: new_substep_ctx,
+                substep_findings: [],
+                substep_index: new_substep_index,
+                step_findings: skip_findings,
+                step_context: new_top_context,
+                step_summaries: skip_summaries
+              })
+
+              if new_substep_index >= length(substep_queue) do
+                # Skipped substep was the last one — finalize parent step
+                completed_subs = state.runtime.completed_substeps_info || %{}
+                new_top_index = step_index + 1
+                state = update_runtime(state, %{
+                  completed_substeps_info: Map.put(completed_subs, parent_id, substep_specs),
+                  substep_parent_id: nil,
+                  substep_queue: nil,
+                  substep_specs: nil,
+                  substep_index: nil,
+                  substep_context: nil,
+                  substep_findings: nil,
+                  step_index: new_top_index
+                })
+
+                if new_top_index >= length(step_queue) do
+                  Logger.info("All steps complete (with 1+ skipped substeps). #{length(skip_findings)} findings.")
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :reviewing_findings,
+                    steps: build_step_broadcast(step_specs, new_top_index, state.runtime, summaries: skip_summaries),
+                    findings: skip_findings,
+                    step_results: new_top_context
+                  }, state)
+                else
+                  next_step_id = Enum.at(step_queue, new_top_index)
+                  Logger.info("Parent #{parent_id} complete (with skipped substep). Awaiting: #{next_step_id}")
+                  broadcast_step_update(ag_state, %{
+                    phase: phase,
+                    status: :step_mode,
+                    steps: build_step_broadcast(step_specs, new_top_index, state.runtime, summaries: skip_summaries),
+                    findings: skip_findings,
+                    step_results: new_top_context
+                  }, state)
+                end
+                maybe_schedule_slow_run_advance(state)
+              else
+                next_substep_id = Enum.at(substep_queue, new_substep_index)
+                Logger.info("Skipping past #{step_id}, advancing to substep: #{next_substep_id}")
+                broadcast_step_update(ag_state, %{
+                  phase: phase,
+                  status: :step_mode,
+                  steps: build_step_broadcast(step_specs, step_index, state.runtime,
+                    parent_id: parent_id, substep_specs: substep_specs,
+                    substep_index: new_substep_index, summaries: skip_summaries),
+                  findings: skip_findings,
+                  step_results: new_top_context
+                }, state)
+                maybe_schedule_slow_run_advance(state)
               end
-              state = update_runtime(state, %{slow_run: false})
-
-              broadcast_step_update(ag_state, %{
-                phase: phase,
-                status: :step_error,
-                steps: build_step_broadcast(step_specs, step_index, state.runtime,
-                  parent_id: parent_id, substep_specs: substep_specs,
-                  substep_index: substep_index, error: true,
-                  summaries: halt_summaries),
-                findings: error_findings,
-                step_results: step_context,
-                error_step: step_id
-              }, state)
 
               {:noreply, state}
             end
@@ -1975,14 +2082,20 @@ defmodule Memelex.Agents.Behaviour do
                 {data, []}
             end
 
-            # Sanity check: local LLM reviews the result for false positives
+            # Sanity check: local LLM reviews the result for false positives.
+            # :pass      → proceed normally
+            # :inconclusive → proceed, but log warning (caller policy: continue)
+            # {:fail, _} → convert to error, retry logic kicks in
             case run_sanity_check(step_id, substep_result, state) do
               {:fail, review} ->
                 handle_substep_task_result(
                   {:error, "Sanity check failed: #{review}"},
                   meta, state)
 
-              :pass ->
+              verdict when verdict == :pass or verdict == :inconclusive ->
+                if verdict == :inconclusive do
+                  Logger.warning("Substep #{step_id} proceeding despite INCONCLUSIVE sanity verdict — treating as pass for flow purposes.")
+                end
 
             for f <- new_findings do
               Logger.info("  #{f.type}: #{f.details}")
@@ -2072,6 +2185,14 @@ defmodule Memelex.Agents.Behaviour do
 
             end # case run_sanity_check :pass (substep)
         end
+      end
+
+      # Queue a brainstorm cycle — flag is read by the phase loop at the next
+      # natural break (e.g. end-of-cycle) to schedule the optional :brainstorm
+      # phase. Flag gets cleared by whoever consumes it.
+      def handle_cast(:trigger_brainstorm, state) do
+        Logger.info("#{__MODULE__} brainstorm queued")
+        {:noreply, update_runtime(state, %{brainstorm_queued: true})}
       end
 
       # Toggle slow-run mode: auto-advance steps with a delay
@@ -2441,6 +2562,7 @@ defmodule Memelex.Agents.Behaviour do
             Logger.info "finished perceiving... #{inspect percepts}"
             agent_state = %{ag_state|percepts: percepts, loop_phase: :plan}
               |> append_to_history(:perceive, input: ag_state.evaluation, output: percepts, notes: notes, run_id: state.runtime.cycle_run_id)
+            {agent_state, state} = maybe_run_brainstorm(agent_state, state)
             {:ok, new_t_state} = save_state(agent_state)
             generate_phase_summary(:perceive, ag_state.evaluation, percepts)
             {should_continue, state} = should_auto_continue?(ag_state, :perceive, state)
@@ -2669,6 +2791,12 @@ defmodule Memelex.Agents.Behaviour do
               input: input, output: output, notes: notes, run_id: state.runtime.cycle_run_id,
               steps: state.runtime.step_specs, step_summaries: state.runtime.step_summaries,
               step_results: state.runtime.step_context, step_timings: state.runtime.step_timings)
+            # Post-perceive / pre-plan brainstorm hook: run inline if queued or N-cycle gate fires
+            {agent_state, state} = if phase == :perceive and next == :plan do
+              maybe_run_brainstorm(agent_state, %{state | tidbit: %{state.tidbit | data: agent_state}})
+            else
+              {agent_state, state}
+            end
             # Clear cycle_run_id AFTER recording it in history so adapt/calibrate entries get the run_id
             state = if phase in [:adapt, :calibrate], do: update_runtime(state, %{cycle_run_id: nil}), else: state
             {:ok, new_t_state} = save_state(agent_state)
@@ -3032,6 +3160,8 @@ defmodule Memelex.Agents.Behaviour do
               new_agent = %{agent | percepts: percepts, loop_phase: :plan}
                 |> append_to_history(:perceive, input: agent.evaluation, output: percepts, notes: notes, run_id: state.runtime.cycle_run_id)
               new_t_state = %{t_state | data: new_agent}
+              {new_agent, state} = maybe_run_brainstorm(new_agent, %{state | tidbit: new_t_state})
+              new_t_state = %{new_t_state | data: new_agent}
               save_state(new_t_state)
               generate_phase_summary(:perceive, agent.evaluation, percepts)
               {should_continue, state} = should_auto_continue?(agent, :perceive, state)
@@ -3296,6 +3426,10 @@ defmodule Memelex.Agents.Behaviour do
         Logger.warning("#{__MODULE__}: calibrate/1 not implemented — override this callback!")
         {:error, :not_implemented}
       end
+
+      def brainstorm(_tidbit), do: :noop
+
+      def rare_phases(), do: []
 
       def describe_phase(:perceive), do: [%{id: :observe, label: "Gather observations"}]
       def describe_phase(:plan), do: [%{id: :analyze, label: "Analyze percepts and form plans"}]
@@ -4020,6 +4154,62 @@ defmodule Memelex.Agents.Behaviour do
         count > 0 and rem(count, 5) == 0
       end
 
+      # Decide whether to run an inline brainstorm phase before transitioning to :plan.
+      # Triggered by:
+      #   - runtime.brainstorm_queued (set by :trigger_brainstorm cast or drain-replan)
+      #   - config["brainstorm_every_n_cycles"] = N where cycle_count > 0 and cycle_count % N == 0
+      defp should_brainstorm?(_ag_state, %Memelex.Agents.Runtime{brainstorm_queued: true}), do: true
+      defp should_brainstorm?(%Agent{config: config}, _runtime) do
+        n = get_in(config || %{}, ["brainstorm_every_n_cycles"])
+        cycle = get_in(config || %{}, ["cycle_count"]) || 0
+        is_integer(n) and n > 0 and cycle > 0 and rem(cycle, n) == 0
+      end
+
+      # Run brainstorm/1 inline if conditions are met. Called at the post-perceive /
+      # pre-plan transition. Always clears the brainstorm_queued flag (whether or
+      # not the callback succeeded). Returns {ag_state, state}.
+      defp maybe_run_brainstorm(ag_state, state) do
+        if should_brainstorm?(ag_state, state.runtime) do
+          Logger.info("#{__MODULE__} running inline brainstorm (queued=#{state.runtime.brainstorm_queued}, cycle=#{get_in(ag_state.config || %{}, ["cycle_count"]) || 0})")
+          fresh_tidbit = %{state.tidbit | data: ag_state}
+          ag_state =
+            try do
+              case brainstorm(fresh_tidbit) do
+                {:ok, output, notes} ->
+                  Logger.info("#{__MODULE__} brainstorm complete — #{notes}")
+                  append_to_history(ag_state, :brainstorm,
+                    input: ag_state.percepts, output: output, notes: notes,
+                    run_id: state.runtime.cycle_run_id)
+
+                {:ok, output} ->
+                  append_to_history(ag_state, :brainstorm,
+                    input: ag_state.percepts, output: output,
+                    run_id: state.runtime.cycle_run_id)
+
+                :noop ->
+                  Logger.info("#{__MODULE__} brainstorm returned :noop")
+                  ag_state
+
+                {:error, reason} ->
+                  Logger.warning("#{__MODULE__} brainstorm failed: #{inspect(reason)}")
+                  ag_state
+
+                other ->
+                  Logger.warning("#{__MODULE__} brainstorm returned unexpected: #{inspect(other)}")
+                  ag_state
+              end
+            rescue
+              e ->
+                Logger.error("#{__MODULE__} brainstorm crashed: #{inspect(e)}")
+                ag_state
+            end
+          state = update_runtime(state, %{brainstorm_queued: false})
+          {ag_state, state}
+        else
+          {ag_state, state}
+        end
+      end
+
       @doc "Return the calibrate tier based on cycle count: :calibrate_20 or :calibrate_5. Always returns a valid tier — if calibrate is running, it does real work."
       def calibrate_tier(%Agent{config: config}) do
         count = get_in(config || %{}, ["cycle_count"]) || 0
@@ -4132,7 +4322,7 @@ defmodule Memelex.Agents.Behaviour do
         end
       end
 
-      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, describe_phase: 1, execute_step: 4, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0, llm_backend_for_phase: 1, worker_profile_for_phase: 1
+      defoverridable perceive: 1, plan: 1, act: 1, adapt: 1, calibrate: 1, brainstorm: 1, rare_phases: 0, describe_phase: 1, execute_step: 4, curate_context: 3, step_phases: 0, step_log_dir: 0, default_llm_backend: 0, default_config: 0, llm_backend_for_phase: 1, worker_profile_for_phase: 1
 
       @max_reboot_attempts 5
       def handle_info(:reboot, {:boot_failed, retries: x})

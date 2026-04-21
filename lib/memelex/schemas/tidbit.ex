@@ -8,6 +8,7 @@ defmodule Memelex.Schemas.Tidbit do
     field :type,       :string
     field :data,       :string, default: "{}"
     field :meta,       :string, default: "{}"
+    field :history,    :string, default: "[]"
     field :created,    :string
     field :modified,   :string
     field :creator,    :string

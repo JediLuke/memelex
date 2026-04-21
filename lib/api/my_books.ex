@@ -79,7 +79,10 @@ defmodule Memelex.My.Books do
   end
 
   def get_by_slug(slug) when is_binary(slug) do
-    case Enum.find(all(), fn t -> is_map(t.data) and Map.get(t.data, :slug) == slug end) do
+    case Enum.find(all(), fn t ->
+           is_map(t.data) and
+             (Map.get(t.data, :slug) == slug or Map.get(t.data, "slug") == slug)
+         end) do
       nil -> :error
       tidbit -> {:ok, tidbit}
     end
@@ -106,16 +109,57 @@ defmodule Memelex.My.Books do
       tags = t.tags || []
       "my_books_chapter" in tags and "book:#{book_slug}" in tags
     end)
-    |> Enum.sort_by(fn t -> Map.get(t.data, :order, 0) end)
+    |> Enum.sort_by(fn t -> Map.get(t.data, :order) || Map.get(t.data, "order") || 0 end)
   end
 
   def chapter_by_slug(book_slug, chapter_slug)
       when is_binary(book_slug) and is_binary(chapter_slug) do
     case Enum.find(chapters_for(book_slug), fn t ->
-           is_map(t.data) and Map.get(t.data, :slug) == chapter_slug
+           is_map(t.data) and
+             (Map.get(t.data, :slug) == chapter_slug or Map.get(t.data, "slug") == chapter_slug)
          end) do
       nil -> :error
       tidbit -> {:ok, tidbit}
     end
   end
+
+  @doc """
+  Return the order-0 chapter (the executive summary / bootstrap prompt).
+  Convention: every reference book has one, slug usually `executive_summary`,
+  filename `00_*.md`. Returns `{:ok, tidbit}` or `:error` if no order-0 chapter.
+  """
+  def exec_summary(book_slug) when is_binary(book_slug) do
+    case Enum.find(chapters_for(book_slug), fn t -> Map.get(t.data, :order, -1) == 0 end) do
+      nil -> :error
+      tidbit -> {:ok, tidbit}
+    end
+  end
+
+  @doc """
+  Return the logbook chapters for a book — chapters with order >= 60, sorted
+  newest-first (highest order to lowest). Convention: chapter 60 is the section
+  overview, 61+ are dated snapshots. Together they form the agent's append-only
+  record of what happened over time, in their own voice.
+  """
+  def logbook(book_slug) when is_binary(book_slug) do
+    chapters_for(book_slug)
+    |> Enum.filter(fn t ->
+      order = Map.get(t.data, :order, 0)
+      order >= 60 and order <= 69
+    end)
+    |> Enum.sort_by(fn t -> Map.get(t.data, :order, 0) end, :desc)
+  end
+
+  @doc """
+  Read the .md body for a chapter tidbit (whose data is a BookChapter struct
+  with `:path`). Returns the file contents as a string, or `nil` if path is
+  missing / unreadable.
+  """
+  def read_body(%Memelex.TidBit{data: %BookChapter{path: path}}) when is_binary(path) do
+    case File.read(path) do
+      {:ok, contents} -> contents
+      _ -> nil
+    end
+  end
+  def read_body(_), do: nil
 end
