@@ -1,7 +1,7 @@
 defmodule Memelex do
   use Boundary,
     exports: [
-      My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings, My.Projects, My.Books,
+      My.Wiki, My.Agents, My.Collections, My.Journal, My.Settings, My.Projects, My.Books, My.Chat,
       Environment, TidBit,
       Utils.ToolBag,
       Agents.Supervisor,
