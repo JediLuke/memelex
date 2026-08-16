@@ -399,9 +399,14 @@ defmodule Memelex.TidBit do
   #   end
   # end
 
-  #TODO move todo status to a meta field
-  @todo_statuses ["done", "cancelled", "blocked"]
-  def modify(%__MODULE__{} = tidbit, %{"status" => s}) when s in @todo_statuses do
+  # Canonical TODO status vocabulary. Kept in sync with the guards in
+  # `Memelex.My.TODOs` (guards cannot call remote functions). `nil` means
+  # untriaged. Persisted in the `tidbits.status` column since migration
+  # 20260816000001.
+  @todo_statuses ["in_progress", "blocked", "done", "cancelled"]
+  def todo_statuses, do: @todo_statuses
+
+  def modify(%__MODULE__{} = tidbit, %{"status" => s}) when s in @todo_statuses or is_nil(s) do
     %{tidbit | status: s}
   end
 
