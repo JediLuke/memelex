@@ -141,6 +141,83 @@ defmodule Memelex.My.Wiki do
     Memelex.TidBit.construct_link_string(tidbit)
   end
 
+  @doc """
+  Append a comment to a tidbit. Two writes, atomic from the caller's view:
+
+  1. Creates a new tidbit tagged `tidbit_comment`, linked to the parent.
+  2. Updates the parent's `meta.comments` to append the new comment's UUID.
+
+  The parent's `meta.comments` is the canonical conversation order — a list
+  of comment UUIDs. Each comment is a first-class tidbit (has its own UUID,
+  history, search-visibility), bound to its parent by `links` + the parent's
+  meta entry. Use `comments_for/1` to read.
+
+  Returns `{:ok, comment_tidbit}` on success.
+  """
+  def add_comment(parent_uuid, text, opts \\ []) when is_binary(parent_uuid) and is_binary(text) do
+    with {:ok, %Memelex.TidBit{} = parent} <- get(parent_uuid) do
+      title =
+        Keyword.get(opts, :title) ||
+          "Comment on #{parent.title || parent_uuid}"
+
+      params = %{
+        title: title,
+        data: text,
+        tags: ["tidbit_comment"],
+        links: [%{uuid: parent_uuid}]
+      }
+
+      params =
+        case Keyword.get(opts, :creator) do
+          nil -> params
+          creator when is_binary(creator) -> Map.put(params, :creator, creator)
+        end
+
+      comment = Memelex.TidBit.new(params)
+      {:ok, saved_comment} = save(comment)
+
+      existing_uuids = comment_uuids_in_meta(parent.meta)
+      new_uuids = existing_uuids ++ [saved_comment.uuid]
+
+      {:ok, _updated_parent} = modify(parent, %{merge_meta: %{comments: new_uuids}})
+
+      {:ok, saved_comment}
+    end
+  end
+
+  @doc """
+  Return the ordered list of comment tidbits attached to `parent_uuid`.
+  Reads `parent.meta.comments` (the canonical order), then fetches each
+  comment from the wiki. Missing comment UUIDs are skipped silently —
+  meta can drift if a comment is hard-deleted out of band.
+  """
+  def comments_for(parent_uuid) when is_binary(parent_uuid) do
+    case get(parent_uuid) do
+      {:ok, %Memelex.TidBit{meta: meta}} ->
+        meta
+        |> comment_uuids_in_meta()
+        |> Enum.flat_map(fn uuid ->
+          case get(uuid) do
+            {:ok, %Memelex.TidBit{} = c} -> [c]
+            _ -> []
+          end
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp comment_uuids_in_meta(meta) do
+    case meta do
+      [%{comments: c} | _] when is_list(c) -> c
+      [%{"comments" => c} | _] when is_list(c) -> c
+      %{comments: c} when is_list(c) -> c
+      %{"comments" => c} when is_list(c) -> c
+      _ -> []
+    end
+  end
+
   @doc "Returns the backlinks list for a tidbit by UUID."
   def backlinks_for(uuid) when is_binary(uuid) do
     case get(uuid) do
@@ -205,13 +282,16 @@ defmodule Memelex.My.Wiki do
   defp normalize_uuid(%{"uuid" => uuid}), do: uuid
   defp normalize_uuid(_), do: nil
 
-  @doc "Create a link between two TidBits."
-  def link(base_node, link_node) do
-    new_base_node_links = base_node.links ++ [link_node |> Memelex.TidBit.construct_reference()]
-    new_link_node_bases = link_node.backlinks ++ [base_node |> Memelex.TidBit.construct_reference()]
-
-    update(base_node, %{links: new_base_node_links})
-    update(link_node, %{backlinks: new_link_node_bases})
+  @doc """
+  Create a link from `base_node` to `link_node`. `kind` says what the link
+  means (`"subtask_of"`, `"see_also"`, ...); leave it out for an untyped link.
+  Don't use `"mentions"`: `LinkSync` owns those and rebuilds them from the
+  body. Only `base_node` is saved; `link_node`'s backlinks come from the
+  links table.
+  """
+  def link(base_node, link_node, kind \\ "") do
+    link = link_node |> Memelex.TidBit.construct_reference() |> Map.put(:kind, to_string(kind))
+    update(base_node, %{links: (base_node.links || []) ++ [link]})
 
     :ok
   end

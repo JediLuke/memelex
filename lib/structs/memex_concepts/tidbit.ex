@@ -40,9 +40,13 @@ defmodule Memelex.TidBit do
     type: [],
     # a list of tags associated with a TidBit
     tags: [],
-    # a list of all the linked TidBits
+    # a list of all the linked TidBits, as `%{uuid, title, kind, created}` -
+    # `kind` says what the link means: "mentions" for a memex:// link in the
+    # body (see `Memelex.Utils.LinkSync`), e.g. "subtask_of" for a structural
+    # one, "" when untyped
     links: [],
-    # a list of all the Tidbits which link to this one
+    # a list of all the Tidbits which link to this one, same shape; read-only,
+    # derived from the other tidbits' links when this one is loaded
     backlinks: [],
     # an internal flag - we can "archive" TidBits this way
     status: nil,
@@ -99,8 +103,8 @@ defmodule Memelex.TidBit do
     Memelex.Utils.ToolBag.open_external_textfile(tidbit)
   end
 
-  def link(base_node, link_node) do
-    Memelex.My.Wiki.link(base_node, link_node)
+  def link(base_node, link_node, kind \\ "") do
+    Memelex.My.Wiki.link(base_node, link_node, kind)
   end
 
   # def tag(tidbit, tag) do
@@ -268,6 +272,12 @@ defmodule Memelex.TidBit do
   def modify(%__MODULE__{} = tidbit, %{replace_tags: new_tags}) when is_list(new_tags) do
     valid_new_tags = validate_tags(new_tags)
     %{tidbit | tags: valid_new_tags}
+  end
+
+  def modify(%__MODULE__{} = tidbit, %{remove_tags: tags_to_remove}) when is_list(tags_to_remove) do
+    drop_set = MapSet.new(tags_to_remove)
+    new_tags = (tidbit.tags || []) |> Enum.reject(&MapSet.member?(drop_set, &1))
+    %{tidbit | tags: new_tags}
   end
 
   def modify(%__MODULE__{} = tidbit, {:add_meta, new_meta}) when is_map(new_meta) do

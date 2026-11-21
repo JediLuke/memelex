@@ -1,78 +1,77 @@
 defmodule Memelex.Utils.LinkSync do
   @moduledoc """
-  Orchestration module for syncing memex:// links between tidbits.
+  Keeps a tidbit's `mentions` links in step with the memex:// links in its
+  body.
 
-  Parses links from tidbit data, maintains links/backlinks fields,
-  and handles adding/removing backlinks on target tidbits.
+  A link's `kind` says what it means. Body links are `"mentions"`, and this
+  module owns them: it rebuilds them from the body and touches nothing else.
+  Structural links (`"subtask_of"`, a comment's parent, `Wiki.link/3`) belong
+  to whoever wrote them. Backlinks are not stored anywhere; the wiki derives
+  them from the links table when it loads a tidbit, so linking never has to
+  save the target.
   """
 
   alias Memelex.Utils.LinkParser
   alias Memelex.My.Wiki
   require Logger
 
-  @doc """
-  Sync the links field on a tidbit by parsing its data for memex:// links.
+  @mention "mentions"
 
-  1. Parse memex:// links from tidbit.data
-  2. Diff against current tidbit.links
-  3. Build new links list (resolved references + dangling)
-  4. Save updated source tidbit
-  5. Add backlinks on newly-linked targets
-  6. Remove backlinks from un-linked targets
+  @doc "The link kind for a memex:// link in a tidbit's body."
+  def mention_kind, do: @mention
+
+  @doc """
+  Rebuild the `mentions` links on a tidbit from the memex:// links in its
+  data, and save it if they changed.
+
+  An untyped (`""`) link to a tidbit the body mentions becomes a mention;
+  older versions of this module wrote body links untyped. An untyped link the
+  body doesn't mention is kept: sync only ever wrote links the body mentioned,
+  so it was written some other way, and may be structural. A mention of a
+  tidbit that doesn't exist stays in the text but gets no link; the links
+  table can only join tidbits that exist.
   """
   def sync_links(%Memelex.TidBit{} = tidbit) do
-    new_uuids = LinkParser.parse_link_uuids(tidbit.data)
-    old_uuids = Enum.map(tidbit.links || [], &normalize_uuid/1) |> Enum.reject(&is_nil/1)
-
-    {added, removed} = LinkParser.diff_link_uuids(old_uuids, new_uuids)
-
-    # Build the resolved links list from all current link UUIDs
-    lookup_fn = fn uuid -> Wiki.get(uuid) end
-
-    new_links =
-      new_uuids
+    mentioned =
+      tidbit.data
+      |> LinkParser.parse_link_uuids()
       |> Enum.uniq()
-      |> Enum.map(&LinkParser.build_link_ref(&1, lookup_fn))
+      |> Enum.filter(&match?({:ok, _}, Wiki.get(&1)))
 
-    # Save the source tidbit with updated links
-    updated_source = %{tidbit | links: new_links}
-    Wiki.save(updated_source)
+    mentioned_set = MapSet.new(mentioned)
+    old_links = tidbit.links || []
 
-    # Add backlinks on newly-linked targets
-    source_ref = Memelex.TidBit.construct_reference(tidbit)
+    kept =
+      Enum.reject(old_links, fn link ->
+        case kind(link) do
+          @mention -> true
+          "" -> MapSet.member?(mentioned_set, normalize_uuid(link))
+          _structural -> false
+        end
+      end)
 
-    for target_uuid <- MapSet.to_list(added) do
-      add_backlink(target_uuid, source_ref)
-    end
+    new_links = kept ++ Enum.map(mentioned, &%{uuid: &1, kind: @mention})
 
-    # Remove backlinks from un-linked targets
-    for target_uuid <- MapSet.to_list(removed) do
-      remove_backlink(target_uuid, tidbit.uuid)
+    if edges(new_links) != edges(old_links) do
+      Wiki.save(%{tidbit | links: new_links})
     end
 
     :ok
   end
 
   @doc """
-  One-time migration: clears all backlinks, then syncs every tidbit.
+  Sync every tidbit whose body has memex:// links or whose links include a
+  mention. Safe to run at any time: structural links are left alone.
   """
   def rebuild_all do
     Logger.info("LinkSync: rebuilding all links...")
 
     all_tidbits = Wiki.all()
 
-    # Phase 1: clear all links and backlinks
-    for t <- all_tidbits do
-      if (t.links || []) != [] or (t.backlinks || []) != [] do
-        Wiki.save(%{t | links: [], backlinks: []})
-      end
-    end
-
-    # Phase 2: re-read and sync each tidbit (need fresh data after clearing)
-    all_tidbits = Wiki.all()
-
     synced =
-      for t <- all_tidbits, has_memex_links?(t.data), reduce: 0 do
+      for t <- all_tidbits,
+          has_memex_links?(t.data) or Enum.any?(t.links || [], &(kind(&1) == @mention)),
+          reduce: 0 do
         count ->
           sync_links(t)
           count + 1
@@ -84,39 +83,13 @@ defmodule Memelex.Utils.LinkSync do
 
   # ── Private ──────────────────────────────────────────────────────────
 
-  defp add_backlink(target_uuid, source_ref) do
-    case Wiki.get(target_uuid) do
-      {:ok, %Memelex.TidBit{} = target} ->
-        existing = target.backlinks || []
-
-        already_linked? =
-          Enum.any?(existing, fn bl ->
-            normalize_uuid(bl) == source_ref.uuid
-          end)
-
-        unless already_linked? do
-          Wiki.save(%{target | backlinks: existing ++ [source_ref]})
-        end
-
-      _ ->
-        # Dangling link — target doesn't exist, nothing to do
-        :ok
-    end
+  defp edges(links) do
+    links |> Enum.map(&{normalize_uuid(&1), kind(&1)}) |> MapSet.new()
   end
 
-  defp remove_backlink(target_uuid, source_uuid) do
-    case Wiki.get(target_uuid) do
-      {:ok, %Memelex.TidBit{} = target} ->
-        new_backlinks =
-          (target.backlinks || [])
-          |> Enum.reject(fn bl -> normalize_uuid(bl) == source_uuid end)
-
-        Wiki.save(%{target | backlinks: new_backlinks})
-
-      _ ->
-        :ok
-    end
-  end
+  defp kind(%{kind: k}) when not is_nil(k), do: to_string(k)
+  defp kind(%{"kind" => k}) when not is_nil(k), do: to_string(k)
+  defp kind(_), do: ""
 
   defp normalize_uuid(%{uuid: uuid}), do: uuid
   defp normalize_uuid(%{"uuid" => uuid}), do: uuid

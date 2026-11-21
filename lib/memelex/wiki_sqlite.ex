@@ -8,6 +8,7 @@ defmodule Memelex.WikiSqlite do
   """
 
   import Ecto.Query
+  require Logger
   alias Memelex.Repo
   alias Memelex.Schemas.{Tidbit, Tag, Link, AgentHistory, ChatMessage}
   alias Memelex.TidBit
@@ -15,6 +16,8 @@ defmodule Memelex.WikiSqlite do
   alias Memelex.Lib.Structs.MemexConcepts.V01.Collection, as: CollectionV1
   alias Memelex.Lib.Structs.MemexConcepts.V01.Project, as: ProjectV1
   alias Memelex.Lib.Structs.MemexConcepts.V02.Project, as: ProjectV2
+  alias Memelex.Lib.Structs.MemexConcepts.V03.Agent, as: V03Agent
+  alias Memelex.Agents.Runtime, as: AgentRuntime
 
   # ── Reads ──────────────────────────────────────────────────────────────
 
@@ -112,6 +115,10 @@ defmodule Memelex.WikiSqlite do
        when is_list(history) do
     save_agent_history(uuid, history)
   end
+  defp maybe_save_agent_history(%TidBit{uuid: uuid, data: %V03Agent{history: history}})
+       when is_list(history) do
+    save_agent_history(uuid, history)
+  end
   defp maybe_save_agent_history(_), do: :ok
 
   defp save_agent_history(agent_uuid, history) when is_list(history) do
@@ -190,8 +197,37 @@ defmodule Memelex.WikiSqlite do
 
   defp hydrate(%Tidbit{} = row) do
     tags = from(tg in Tag, where: tg.tidbit_uuid == ^row.uuid, select: tg.tag) |> Repo.all()
-    links = from(l in Link, where: l.from_uuid == ^row.uuid) |> Repo.all() |> Enum.map(&Map.from_struct/1)
-    backlinks = from(l in Link, where: l.to_uuid == ^row.uuid) |> Repo.all() |> Enum.map(&Map.from_struct/1)
+    link_rows = from(l in Link, where: l.from_uuid == ^row.uuid) |> Repo.all()
+    backlink_rows = from(l in Link, where: l.to_uuid == ^row.uuid) |> Repo.all()
+
+    # API contract: links/backlinks are `[%{uuid, title, kind, created}]`.
+    # `uuid` and `title` are the other end (what LinkSync and the renderer
+    # expect); `kind` is what the edge means ("" when untyped) and must ride
+    # along, because `save_links/2` rewrites a tidbit's links from this list on
+    # every save. Resolve titles in a single batched query keyed by the
+    # referenced UUID — outgoing links use `to_uuid`, backlinks use `from_uuid`.
+    referenced_uuids =
+      (Enum.map(link_rows, & &1.to_uuid) ++ Enum.map(backlink_rows, & &1.from_uuid))
+      |> Enum.uniq()
+
+    title_map =
+      if referenced_uuids == [] do
+        %{}
+      else
+        from(t in Tidbit, where: t.uuid in ^referenced_uuids, select: {t.uuid, t.title})
+        |> Repo.all()
+        |> Map.new()
+      end
+
+    links =
+      Enum.map(link_rows, fn l ->
+        %{uuid: l.to_uuid, title: Map.get(title_map, l.to_uuid), kind: l.kind || "", created: l.created}
+      end)
+
+    backlinks =
+      Enum.map(backlink_rows, fn l ->
+        %{uuid: l.from_uuid, title: Map.get(title_map, l.from_uuid), kind: l.kind || "", created: l.created}
+      end)
 
     # parse_type/2 is the single source of truth for mapping the stored type
     # token back to a canonical TidBit.type list + an optional struct module.
@@ -205,6 +241,7 @@ defmodule Memelex.WikiSqlite do
       cond do
         struct_module == nil -> raw_data
         struct_module == Agent -> hydrate_agent_data(row.uuid, rebuild_agent(raw_data))
+        struct_module == V03Agent -> hydrate_v03_agent_data(row.uuid, rebuild_v03_agent(raw_data))
         true -> rebuild_struct(struct_module, raw_data)
       end
 
@@ -313,6 +350,7 @@ defmodule Memelex.WikiSqlite do
   # else falls through to generic_rebuild which just coerces field names.
 
   defp rebuild_struct(Agent, map), do: rebuild_agent(map)
+  defp rebuild_struct(V03Agent, map), do: rebuild_v03_agent(map)
   defp rebuild_struct(ProjectV2, map), do: rebuild_project_v2(map)
   defp rebuild_struct(ProjectV1, map), do: generic_rebuild(ProjectV1, map)
   defp rebuild_struct(CollectionV1, map), do: generic_rebuild(CollectionV1, map)
@@ -364,6 +402,91 @@ defmodule Memelex.WikiSqlite do
       end)
 
     struct(Agent, fields)
+  end
+
+  # ── V03 Agent rebuild ──
+  #
+  # V03 has a meaningfully different shape from V01:
+  # - `runtime` is an embedded `%Memelex.Agents.Runtime{}` struct (was just
+  #   `loop_phase` field on V01)
+  # - `chat` is a map %{history, read_index} (was two flat fields)
+  # - `sit_rep` is a map %{text, updated_at} (was two flat fields)
+  # - `working_memory` replaces `notes`, holds polymorphic typed entries
+  # - `reflections` replaces `evaluation`
+  #
+  # JSON round-trip stringifies all atom keys, so we re-atomize on the way
+  # back. The wiki.db is our own trusted data — String.to_atom usage here
+  # is bounded by the V03.Agent struct's known field set.
+
+  @v03_atom_fields ~w(status)
+  @v03_list_fields ~w(percepts plans results reflections history goals)
+  @v03_string_fields ~w(name)
+
+  defp rebuild_v03_agent(map) do
+    fields =
+      Enum.reduce(map, %{}, fn {k, v}, acc ->
+        cond do
+          k in @v03_atom_fields and is_binary(v) and v != "" ->
+            Map.put(acc, String.to_atom(k), String.to_atom(v))
+          k in @v03_atom_fields and is_atom(v) ->
+            Map.put(acc, String.to_atom(k), v)
+          k in @v03_atom_fields ->
+            acc
+          k in @v03_list_fields ->
+            Map.put(acc, String.to_atom(k), List.wrap(v))
+          k in @v03_string_fields ->
+            Map.put(acc, String.to_atom(k), v)
+          k == "config" ->
+            Map.put(acc, :config, restore_config(v))
+          k == "run_policy" ->
+            Map.put(acc, :run_policy, atomize_keys(v))
+          k == "chat" ->
+            Map.put(acc, :chat, rebuild_v03_chat(v))
+          k == "runtime" ->
+            Map.put(acc, :runtime, rebuild_v03_runtime(v))
+          # Legacy V03 fields that no longer exist on the struct (sit_rep,
+          # working_memory). Silently dropped — their content (if any) lives
+          # in tidbit history; current state moves to the notebook tidbit.
+          k in ~w(sit_rep working_memory) -> acc
+          true ->
+            acc  # ignore unknown fields
+        end
+      end)
+
+    struct(V03Agent, fields)
+  end
+
+  defp rebuild_v03_chat(nil), do: %{history: [], read_index: 0}
+  defp rebuild_v03_chat(m) when is_map(m) do
+    %{
+      history: Map.get(m, "history", []) || [],
+      read_index: Map.get(m, "read_index", 0) || 0
+    }
+  end
+
+  # Reconstruct the in-process Runtime struct from its persisted JSON form.
+  # String keys → atom keys (the struct's known field set is bounded), and
+  # known atom-valued fields (execution_status, step_phase, etc.) get
+  # their atom values restored.
+  @runtime_atom_value_fields ~w(execution_status play_speed step_phase)
+
+  defp rebuild_v03_runtime(nil), do: %AgentRuntime{}
+  defp rebuild_v03_runtime(m) when is_map(m) do
+    fields =
+      Enum.reduce(m, %{}, fn {k, v}, acc ->
+        cond do
+          not is_binary(k) -> acc
+
+          k in @runtime_atom_value_fields and is_binary(v) and v != "" ->
+            Map.put(acc, String.to_atom(k), String.to_atom(v))
+
+          true ->
+            atom_key = safe_existing_atom(k)
+            if atom_key, do: Map.put(acc, atom_key, v), else: acc
+        end
+      end)
+
+    struct(AgentRuntime, fields)
   end
 
   # Convert string keys to atoms (for run_policy which the behaviour expects as atom keys).
@@ -452,6 +575,26 @@ defmodule Memelex.WikiSqlite do
     %{agent | history: history, chat_history: chat_history}
   end
   defp hydrate_agent_data(_uuid, other), do: other
+
+  # V03 equivalent of hydrate_agent_data: load history from the dedicated
+  # AgentHistory table and chat from ChatMessage. V03 keeps chat under the
+  # nested `:chat` map (not `:chat_history` flat), so we reach in there.
+  defp hydrate_v03_agent_data(agent_uuid, %V03Agent{name: name} = agent) do
+    history = from(h in AgentHistory,
+      where: h.agent_uuid == ^agent_uuid,
+      order_by: [desc: h.timestamp],
+      limit: 30
+    )
+    |> Repo.all()
+    |> Enum.map(&history_row_to_map/1)
+
+    chat_history = load_chat_for_agent(name, 50)
+    existing_chat = agent.chat || %{history: [], read_index: 0}
+    new_chat = %{existing_chat | history: chat_history}
+
+    %{agent | history: history, chat: new_chat}
+  end
+  defp hydrate_v03_agent_data(_uuid, other), do: other
 
   defp history_row_to_map(%AgentHistory{} = h) do
     %{
@@ -546,6 +689,7 @@ defmodule Memelex.WikiSqlite do
   defp encode_type(other, _data), do: to_string(other)
 
   defp encode_data(%Agent{} = a), do: Jason.encode!(sanitize_agent_data(a))
+  defp encode_data(%V03Agent{} = a), do: Jason.encode!(sanitize_agent_data(a))
   defp encode_data(%_{} = struct), do: Jason.encode!(Map.from_struct(struct))
   defp encode_data(data) when is_binary(data), do: Jason.encode!(data)
   defp encode_data(data) when is_map(data) or is_list(data), do: Jason.encode!(data)
@@ -595,13 +739,35 @@ defmodule Memelex.WikiSqlite do
 
   # Strip heavy fields (chat_history, history) before saving the agent's data column.
   # These live in their own tables and would be silently overwritten otherwise.
+  # Also normalise tuples in config (notably the MFA tuple) into lists,
+  # since Jason can't encode tuples and the agent_config/1 reader accepts
+  # either shape and re-tuples on load.
   defp sanitize_agent_data(%Agent{} = agent) do
     %{agent | chat_history: [], history: []}
     |> Map.from_struct()
+    |> jsonify_tuples()
+  end
+  # V03: chat is %{history, read_index}; strip nested history and the top-level
+  # history list — both live in their own tables (ChatMessage, AgentHistory).
+  defp sanitize_agent_data(%V03Agent{} = agent) do
+    new_chat = %{(agent.chat || %{history: [], read_index: 0}) | history: []}
+    %{agent | chat: new_chat, history: []}
+    |> Map.from_struct()
+    |> jsonify_tuples()
   end
   defp sanitize_agent_data(other), do: other
 
+  # Recursively convert tuples to lists in a value tree. Jason has no
+  # default encoder for tuples; agent config uses MFA tuples that round-
+  # trip fine through lists thanks to agent_config/1's flexible read.
+  defp jsonify_tuples(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonify_tuples()
+  defp jsonify_tuples(map) when is_map(map) and not is_struct(map),
+    do: Map.new(map, fn {k, v} -> {k, jsonify_tuples(v)} end)
+  defp jsonify_tuples(list) when is_list(list), do: Enum.map(list, &jsonify_tuples/1)
+  defp jsonify_tuples(other), do: other
+
   defp agent_data?(%Agent{}), do: true
+  defp agent_data?(%V03Agent{}), do: true
   defp agent_data?(_), do: false
 
   defp to_iso(nil), do: nil
@@ -630,16 +796,69 @@ defmodule Memelex.WikiSqlite do
     :ok
   end
 
+  # Replaces every outgoing link of `uuid` with `links`. A link is identified
+  # by its target and kind, so the same pair may be joined by several kinds
+  # (a subtask that also mentions its parent). Rewriting keeps each surviving
+  # link's `created` time, and skips what the table can't hold rather than
+  # failing the whole save: a repeat (UNIQUE from/to/kind) and a target that
+  # doesn't exist (the foreign keys), such as a mistyped memex:// uuid in a body.
   defp save_links(uuid, links) do
+    existing_created =
+      from(l in Link, where: l.from_uuid == ^uuid, select: {{l.to_uuid, l.kind}, l.created})
+      |> Repo.all()
+      |> Map.new()
+
+    wanted =
+      links
+      |> Enum.map(fn link -> {{link_target(link), to_string(link_field(link, :kind) || "")}, link} end)
+      |> Enum.filter(fn {{to_uuid, _kind}, _link} -> is_binary(to_uuid) and to_uuid != "" end)
+      |> Enum.uniq_by(fn {edge, _link} -> edge end)
+
+    targets = wanted |> Enum.map(fn {{to_uuid, _kind}, _link} -> to_uuid end) |> Enum.uniq()
+
+    existing_targets =
+      if targets == [] do
+        MapSet.new()
+      else
+        from(t in Tidbit, where: t.uuid in ^targets, select: t.uuid) |> Repo.all() |> MapSet.new()
+      end
+
+    {rows, missing} =
+      Enum.split_with(wanted, fn {{to_uuid, _kind}, _link} ->
+        MapSet.member?(existing_targets, to_uuid)
+      end)
+
+    if missing != [] do
+      Logger.debug(
+        "WikiSqlite: #{uuid} links to tidbits that don't exist, not stored: " <>
+          inspect(Enum.map(missing, fn {{to_uuid, _kind}, _link} -> to_uuid end))
+      )
+    end
+
+    rows =
+      Enum.map(rows, fn {{to_uuid, kind} = edge, link} ->
+        created = link_field(link, :created) || Map.get(existing_created, edge) || now_iso8601()
+        %{from_uuid: uuid, to_uuid: to_uuid, kind: kind, created: to_string(created)}
+      end)
+
     Repo.delete_all(from(l in Link, where: l.from_uuid == ^uuid))
-
-    rows = links |> Enum.map(fn
-      %{to_uuid: to, kind: kind} -> %{from_uuid: uuid, to_uuid: to, kind: to_string(kind || ""), created: now_iso8601()}
-      %{"to_uuid" => to, "kind" => kind} -> %{from_uuid: uuid, to_uuid: to, kind: to_string(kind || ""), created: now_iso8601()}
-      _ -> nil
-    end) |> Enum.reject(&is_nil/1)
-
     if rows != [], do: Repo.insert_all(Link, rows)
     :ok
   end
+
+  defp link_target(link) do
+    case link do
+      %{to_uuid: u} -> u
+      %{"to_uuid" => u} -> u
+      %{uuid: u} -> u
+      %{"uuid" => u} -> u
+      _ -> nil
+    end
+  end
+
+  defp link_field(link, key) when is_map(link) do
+    Map.get(link, key) || Map.get(link, Atom.to_string(key))
+  end
+
+  defp link_field(_link, _key), do: nil
 end
