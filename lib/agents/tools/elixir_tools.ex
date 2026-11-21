@@ -207,9 +207,9 @@ defmodule Memelex.AgentTools.ElixirTools do
 #     """
 
 
-  # Memelex.AgentTools.ElixirTools.fix_compilation_error({"/home/luke/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs", 2, "module ExUnitProperties is not loaded and could not be found"}, Mistral7B)
+  # Memelex.AgentTools.ElixirTools.fix_compilation_error({"/home/jedi/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs", 2, "module ExUnitProperties is not loaded and could not be found"}, Mistral7B)
 
-  # {"/home/luke/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs", 2, "module ExUnitProperties is not loaded and could not be found"}
+  # {"/home/jedi/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs", 2, "module ExUnitProperties is not loaded and could not be found"}
   def fix_compilation_error({file, line_num, error}, Mistral7B) do
 
     fix_compilation_error_system_prompt = """
@@ -258,7 +258,7 @@ Here is another example:
 
 Error: module ExUnitProperties is not loaded and could not be found
 Line: 2
-File: /home/luke/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs
+File: /home/jedi/workbench/flx/flamelex/test/gui/components/memex_screen/memex_screen_test.exs
 
 Current file content:
 ```

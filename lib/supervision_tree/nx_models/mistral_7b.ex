@@ -55,10 +55,10 @@ defmodule Memelex.NxModels.Mistral7B do
         # mistral = {:local, "/home/toranb/lit/out/lora_merged/Mistral-7B-v0.1"}
     # mistral = {:hf, "mistralai/Mistral-7B-Instruct-v0.1"}
 
-  # @model {:local, "/home/luke/workbench/models/Mistral-Nemo-Instruct-2407"}
+  # @model {:local, "/home/jedi/workbench/local_models/models/Mistral-Nemo-Instruct-2407"}
 
-  # @model {:local, "/home/luke/workbench/models/Mistral-Nemo-Instruct-2407"}
-  @model {:local, "/home/luke/workbench/models/Mistral-7B-Instruct-v0.3"}
+  # @model {:local, "/home/jedi/workbench/local_models/models/Mistral-Nemo-Instruct-2407"}
+  @model {:local, "/home/jedi/workbench/local_models/models/Mistral-7B-Instruct-v0.3"}
   def serving() do
 
     {:ok, model_info} =

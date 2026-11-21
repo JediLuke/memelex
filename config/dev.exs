@@ -34,8 +34,8 @@ config :memelex,
 
 # Quicksilver LLM backend config
 config :quicksilver, Quicksilver.LlmEngine.Backends.LlamaCpp,
-  server_path: "/home/luke/workbench/tools/llama.cpp/build/bin/llama-server",
-  model_path: "/home/luke/workbench/models/",
+  server_path: "/home/jedi/workbench/local_models/llama.cpp/build/bin/llama-server",
+  model_path: "/home/jedi/workbench/local_models/models/",
   model_file: "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
   port: 8080,
   threads: 16,

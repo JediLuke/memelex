@@ -160,7 +160,7 @@ defmodule Memelex.Utils.EnviroTools do
   end
 
   # # TODO figurte out why this isnt coming in as a Memelex.Environment{}
-  # def load_env(%{memex_directory: "/home/luke/memex/JediLuke", name: "JediLuke"}) do
+  # def load_env(%{memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke", name: "JediLuke"}) do
   # end
 
   def deactivate do

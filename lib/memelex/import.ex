@@ -114,8 +114,8 @@ defmodule Memelex.Import do
   back up `wiki.db` before running:
 
       File.cp!(
-        "/home/luke/memex/JediLuke/wiki.db",
-        "/home/luke/memex/JediLuke/wiki.db.before-import"
+        "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke/wiki.db",
+        "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke/wiki.db.before-import"
       )
 
   Then to roll back, stop the app (or `Memelex.Utils.EnviroTools.deactivate/0`),
@@ -136,7 +136,7 @@ defmodule Memelex.Import do
   This module isn't source-memex-specific. Any other memex on disk can be
   imported the same way:
 
-      Memelex.Import.import_all("/home/luke/memex/SomeOtherMemex")
+      Memelex.Import.import_all("/home/jedi/Telamon/telamon-home-backup/memex/SomeOtherMemex")
 
   The source memex just needs to have been migrated to SQLite (have a
   `wiki.db` file at its root).

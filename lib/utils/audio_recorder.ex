@@ -54,7 +54,7 @@ defmodule Memelex.Utils.AudioRecorderServer do
   # end
 
   @impl true
-  @voice_memo_directory "/home/luke/memex/SammyDemo/voice_memos"
+  @voice_memo_directory "/home/jedi/Telamon/telamon-home-backup/memex/SammyDemo/voice_memos"
   def handle_call({:start_recording, title}, _from, state) do
     if state.recording? do
       {:reply, {:error, "Recording is already in progress"}, state}
