@@ -272,7 +272,7 @@ defmodule Memelex.Environment do
       created_at: DateTime.utc_now(),
       metadata: %{},
       my_modz: JediLuke,
-      memex_directory: "/home/luke/memex/JediLuke",
+      memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke",
       backups_directory: nil
     }
 
@@ -311,7 +311,7 @@ defmodule Memelex.Environment do
     #   created_at: DateTime.utc_now(),
     #   metadata: %{},
     #   my_modz: JediLuke,
-    #   memex_directory: "/home/luke/memex/JediLuke",
+    #   memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke",
     #   backups_directory: nil
     # }
 
@@ -350,7 +350,16 @@ defmodule Memelex.Environment do
     # first we load & compile all the plugins, so that they can be used by the wiki server
     # if we don't have e.g. a custom struct loaded, we won't be able to decode the memex
     compile_and_load_files_in_sub_dir(memex_env, "/plugins")
-    compile_and_load_files_in_sub_dir(memex_env, "/agents")
+
+    # Agent source is a different matter: nothing needs it to *read* the memex,
+    # only to run an agent. Compiling it here is the most expensive thing in a
+    # boot, so a host that does not run agents skips it — see
+    # `Memelex.boot_agents?/0`. AgentHandler.precompile_agent_modules/2 still
+    # compiles whatever an explicit `My.Agents.boot/1` turns out to need, so
+    # skipping this loses no capability.
+    if Memelex.boot_agents?() do
+      compile_and_load_files_in_sub_dir(memex_env, "/agents")
+    end
 
     # Start the SQLite Repo — opens wiki.db, runs any pending migrations.
     {:ok, _pid} = Memelex.Repo.start_for_memex(memex_env.memex_directory)

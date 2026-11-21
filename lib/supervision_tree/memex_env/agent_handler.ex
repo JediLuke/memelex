@@ -75,8 +75,10 @@ defmodule Memelex.AgentHandler do
     GenServer.cast(__MODULE__, {:start_agent, agent})
   end
 
-  # TODO where do we actually get this?? Maybe from Memex itself??
-  def boot_custom_agents?(), do: true
+  # Answered: from application config, via the same predicate that decides
+  # whether the environment compiles agent source at all. One key, so a host
+  # cannot end up compiling 31 agent files and then declining to boot them.
+  def boot_custom_agents?(), do: Memelex.boot_agents?()
 
   defp boot_agents do
     # NOTE - this function isn't public because we need to
@@ -131,21 +133,21 @@ defmodule Memelex.AgentHandler do
       )
       |> Stream.run()
     else
-      Logger.warning("Not booting custom agents because `boot_custom_agents?()` returned false.")
+      Logger.info("Not booting custom agents: `config :memelex, boot_agents?: false`.")
     end
 
     :ok
   end
 
   defp precompile_agent_modules(memex_env, agents) do
-    agents_dir = Path.join(memex_env.memex_directory, "agents")
-
     files =
       agents
       |> Enum.map(fn %Memelex.TidBit{data: %Agent{name: name, config: config}} ->
         tag = name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
         mod = config["mfa"] |> elem(0)
-        {mod, Path.join(agents_dir, "#{tag}.ex")}
+        # Resolve path supporting both the new per-agent-directory layout
+        # and the legacy flat layout.
+        {mod, Memelex.Utils.AgentUtils.find_agent_source_file(memex_env.memex_directory, tag)}
       end)
       |> Enum.filter(fn {mod, path} ->
         File.exists?(path) and Code.ensure_loaded(mod) != {:module, mod}
@@ -210,8 +212,9 @@ defmodule Memelex.AgentHandler do
         # on any struct (only worked by accident on raw maps). Matches the
         # normalisation used by precompile_agent_modules/2 above.
         tag = agent_data.name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
-        agents_dir = Path.join(memex_env.memex_directory, "agents")
-        file_path = Path.join(agents_dir, "#{tag}.ex")
+        # Resolve path supporting both new per-agent-directory layout and
+        # legacy flat layout.
+        file_path = Memelex.Utils.AgentUtils.find_agent_source_file(memex_env.memex_directory, tag)
 
         if File.exists?(file_path) do
           Logger.debug("#{__MODULE__} compiling agent from file: #{file_path}")

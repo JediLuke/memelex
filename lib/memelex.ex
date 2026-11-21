@@ -8,7 +8,8 @@ defmodule Memelex do
       Lib.Structs.MemexConcepts.V01.Agent,
       Lib.Structs.MemexConcepts.V01.Book,
       Lib.Structs.MemexConcepts.V01.BookChapter,
-      Lib.Structs.MemexConcepts.V02.Project
+      Lib.Structs.MemexConcepts.V02.Project,
+      Lib.Structs.MemexConcepts.V03.Agent
     ],
     check: [out: false]
 
@@ -62,6 +63,28 @@ defmodule Memelex do
   def active? do
     Application.get_env(:memelex, :active?, false) or
       Memelex.Environment.get_environment() != nil
+  end
+
+  @doc """
+  Should loading an environment bring the memex's agents up with it?
+
+  True by default: a memex is an agent host, and a host that runs agents wants
+  them running as soon as the environment is loaded.
+
+  An embedder that only reads TidBits — a TODO client, a CLI query, a test —
+  sets `config :memelex, boot_agents?: false` and skips two costs it gets
+  nothing for: compiling every `.ex` under `<memex>/agents` at load time (the
+  single most expensive thing in a boot — 31 files took 25.8 seconds on the
+  JediLuke memex, against 4ms to open wiki.db and count 1986 TidBits), and
+  starting a process for every active agent a second later.
+
+  Turning it off does not remove the capability. `Memelex.AgentHandler` still
+  starts, and `Memelex.My.Agents.boot/1` still works on demand — it compiles
+  the one agent's source itself. What is skipped is doing all of it eagerly,
+  for every agent, on every load.
+  """
+  def boot_agents? do
+    Application.get_env(:memelex, :boot_agents?, true)
   end
 
   @doc "Public facade: check if a TidBit wraps an Agent struct."

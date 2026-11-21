@@ -120,7 +120,7 @@ defmodule Memelex.Agents.Behaviour do
             {:module, _} ->
               :ok
             _ ->
-              source = Path.join([Memelex.Utils.ToolBag.memex_directory(), "agents", "#{tag()}.ex"])
+              source = Memelex.Utils.AgentUtils.find_agent_source_file(Memelex.Utils.ToolBag.memex_directory(), tag())
               if File.exists?(source), do: Code.compile_file(source)
           end
         rescue
@@ -130,6 +130,21 @@ defmodule Memelex.Agents.Behaviour do
         case run_boot_sequence() do
           {:ok, %Memelex.TidBit{data: %Agent{status: :active}} = agent_t} ->
             Logger.debug("#{__MODULE__} boot sequence complete. Agent is active.")
+
+            # on_boot/0 is the agent's opportunity to run custom one-time init
+            # — e.g. registering native Quicksilver tools, starting owned child
+            # processes, warming caches. Default no-op (:ok). Failures are
+            # logged but do NOT abort the boot — the agent still comes up.
+            try do
+              __MODULE__.on_boot()
+            rescue
+              e ->
+                Logger.error("#{__MODULE__}.on_boot/0 raised: #{Exception.message(e)}")
+            catch
+              :exit, reason ->
+                Logger.error("#{__MODULE__}.on_boot/0 exited: #{inspect(reason)}")
+            end
+
             # New execution model: boot into paused by default
             state = wrap_state(agent_t)
             state = update_runtime(state, %{execution_status: :paused, run_speed: :run})
@@ -276,13 +291,22 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       # ── Play: auto-advance continuously ──
-      # :slow = 3s between steps (visibility), :fast = 500ms (full speed)
+      # :fast    = 500ms between steps, 500ms between phases (full speed)
+      # :slow    = 3s between steps (visibility), 500ms between phases
+      # :trickle = 500ms between steps, 8s between phases (human-readable
+      #            pacing across phase boundaries — for watching cycles)
       def handle_cast({:play, play_speed}, %{tidbit: %Memelex.TidBit{} = t_state} = state)
-          when play_speed in [:slow, :fast] do
+          when play_speed in [:slow, :fast, :trickle] do
         Logger.info("#{__MODULE__} PLAY (#{play_speed})")
         state = update_runtime(state, %{execution_status: :playing, play_speed: play_speed})
 
-        speed_str = if play_speed == :slow, do: "playing_slow", else: "playing_fast"
+        speed_str =
+          case play_speed do
+            :slow -> "playing_slow"
+            :trickle -> "playing_trickle"
+            _ -> "playing_fast"
+          end
+
         config = Map.put(t_state.data.config || %{}, "speed", speed_str)
         {:ok, new_t} = Memelex.My.Wiki.modify(t_state, %{agent_config: config})
 
@@ -290,7 +314,7 @@ defmodule Memelex.Agents.Behaviour do
         if state.runtime.step_queue == nil do
           GenServer.cast(self(), :nudge)
         else
-          delay = if play_speed == :fast, do: 500, else: 3_000
+          delay = if play_speed == :slow, do: 3_000, else: 500
           Process.send_after(self(), :slow_run_advance, delay)
         end
         {:noreply, update_tidbit(state, new_t)}
@@ -503,6 +527,52 @@ defmodule Memelex.Agents.Behaviour do
           _, _ -> []
         end
         {:reply, result, state}
+      end
+
+      # Remove a task from this agent's queue — atomic side-effect chain:
+      # prune from active project's tasks list, then delete the task tidbit.
+      # Both mutations fire wiki events that downstream stores listen for,
+      # so the GUI updates without direct poking.
+      def handle_call({:remove_task, task_uuid}, _from, %{tidbit: tidbit} = state) when is_binary(task_uuid) do
+        agent_tag =
+          tidbit.data
+          |> Map.get(:name, "")
+          |> to_string()
+          |> String.downcase()
+          |> String.replace(~r/\s+/, "_")
+
+        pruned =
+          try do
+            Memelex.My.Projects.active()
+            |> Enum.filter(fn p ->
+              is_map(p.data) and to_string(Map.get(p.data, :lead, "")) == agent_tag
+            end)
+            |> Enum.reduce(0, fn project, acc ->
+              tasks = Map.get(project.data, :tasks, []) || []
+              if task_uuid in tasks do
+                new_tasks = List.delete(tasks, task_uuid)
+                Memelex.My.Projects.update(project.uuid, %{tasks: new_tasks})
+                acc + 1
+              else
+                acc
+              end
+            end)
+          rescue
+            _ -> 0
+          end
+
+        deleted? =
+          case Memelex.My.Wiki.get(task_uuid) do
+            {:ok, t} ->
+              Memelex.My.Wiki.delete(t)
+              true
+
+            _ ->
+              false
+          end
+
+        Logger.info("#{__MODULE__} remove_task #{task_uuid}: pruned from #{pruned} project(s), tidbit_deleted=#{deleted?}")
+        {:reply, {:ok, %{pruned_from: pruned, tidbit_deleted: deleted?}}, state}
       end
 
       # Catch-all: prevent crashes from unmatched calls (critical for long-running agents)
@@ -754,7 +824,19 @@ defmodule Memelex.Agents.Behaviour do
       """
       def privileged_writes?, do: false
 
-      defoverridable handle_chat: 2, chat_system_prompt: 0, privileged_writes?: 0
+      @doc """
+      One-time per-boot hook. Called from `handle_continue(:boot_sequence)` after
+      the agent tidbit has loaded successfully but before the work loop starts.
+
+      Override to run custom init — register Quicksilver native tools, start
+      owned child GenServers (kind-2 sub-agents), warm caches, etc. Default
+      is no-op.
+
+      Failures are logged but do not abort the agent's boot.
+      """
+      def on_boot, do: :ok
+
+      defoverridable handle_chat: 2, chat_system_prompt: 0, privileged_writes?: 0, on_boot: 0
 
       @max_history_entries 500
 
@@ -2195,6 +2277,32 @@ defmodule Memelex.Agents.Behaviour do
         {:noreply, update_runtime(state, %{brainstorm_queued: true})}
       end
 
+      # Set the agent's pending_question + awaiting_user_reply flags
+      # without going through the chat-question machinery. Used by
+      # calibrate to park the agent in operator-review mode after
+      # emitting proposal tidbits.
+      def handle_cast(
+            {:set_pending_question, question},
+            %{tidbit: %Memelex.TidBit{data: %Agent{} = agent} = t_state} = state
+          ) when is_binary(question) do
+        new_agent = %{agent | awaiting_user_reply: true, pending_question: question}
+        new_t_state = %{t_state | data: new_agent}
+        Logger.info("#{__MODULE__} entering awaiting_user_reply: #{String.slice(question, 0, 100)}")
+        {:noreply, update_tidbit(state, new_t_state)}
+      end
+
+      # Clear the pending question (used by proposal approve/reject paths
+      # to release the agent without needing a chat reply).
+      def handle_cast(
+            :clear_pending_question,
+            %{tidbit: %Memelex.TidBit{data: %Agent{} = agent} = t_state} = state
+          ) do
+        new_agent = %{agent | awaiting_user_reply: false, pending_question: nil}
+        new_t_state = %{t_state | data: new_agent}
+        Logger.info("#{__MODULE__} clearing awaiting_user_reply (operator decided)")
+        {:noreply, update_tidbit(state, new_t_state)}
+      end
+
       # Toggle slow-run mode: auto-advance steps with a delay
       def handle_cast(:toggle_slow_run, %{tidbit: %Memelex.TidBit{data: %Agent{status: :active}}} = state) do
         current = state.runtime.slow_run
@@ -3346,10 +3454,24 @@ defmodule Memelex.Agents.Behaviour do
 
       def handle_cast({:update_history_summary, _phase, _summary}, state), do: {:noreply, state}
 
+      # Override hook for agent-specific casts/messages. Both the catch-all
+      # `handle_cast/2` and `handle_info/2` below delegate here so individual
+      # agents can declare custom behaviour without source-order shadowing
+      # against the behaviour-injected catch-alls.
+      #
+      # Return `{:noreply, new_state}` to handle the message, or `:unhandled`
+      # to let it fall through to the warn-and-noop fallback.
+      def handle_user_message(_msg, _state), do: :unhandled
+      defoverridable handle_user_message: 2
+
       # Catch-all: prevent crashes from unmatched casts (critical for long-running agents)
       def handle_cast(msg, state) do
-        Logger.warning("#{__MODULE__} received unmatched cast: #{inspect(msg, limit: 3, printable_limit: 200)}")
-        {:noreply, state}
+        case handle_user_message(msg, state) do
+          {:noreply, new_state} -> {:noreply, new_state}
+          :unhandled ->
+            Logger.warning("#{__MODULE__} received unmatched cast: #{inspect(msg, limit: 3, printable_limit: 200)}")
+            {:noreply, state}
+        end
       end
 
       defp generate_phase_summary(phase, input, output) do
@@ -3836,9 +3958,31 @@ defmodule Memelex.Agents.Behaviour do
               cb -> Keyword.put(opts, :stream_callback, cb)
             end
         end
-        Logger.info("[LLM] #{phase} → #{backend} profile=#{Keyword.get(opts, :profile)} (stream=#{Keyword.has_key?(opts, :stream_callback)})")
-        {messages, opts} = maybe_inject_system_message(messages, opts, backend)
-        Quicksilver.LlmEngine.complete(messages, opts)
+        # If caller passed allowed_tools (or tools) for a non-CLI backend that
+        # supports native tool use, route through the Conversation loop and
+        # unwrap the always-empty extras so the return stays 2-tuple. This
+        # lets codegen-template agents flip to tool-using by simply passing
+        # allowed_tools — no shape migration required at the call site.
+        has_tools? = Keyword.has_key?(opts, :allowed_tools) or Keyword.has_key?(opts, :tools)
+        native? = backend not in [:claude_cli, :claude_cli_server] and has_tools? and
+          backend_supports_native_tools?(backend)
+
+        if native? do
+          tool_count = case Keyword.get(opts, :allowed_tools) do
+            l when is_list(l) -> length(l)
+            :all -> :all
+            _ -> 0
+          end
+          Logger.info("[LLM] #{phase} → #{backend} profile=#{Keyword.get(opts, :profile)} (native tools: #{tool_count}) via Conversation")
+          case llm_complete_via_conversation(messages, phase, opts) do
+            {:ok, text, _extras} -> {:ok, text}
+            other -> other
+          end
+        else
+          Logger.info("[LLM] #{phase} → #{backend} profile=#{Keyword.get(opts, :profile)} (stream=#{Keyword.has_key?(opts, :stream_callback)})")
+          {messages, opts} = maybe_inject_system_message(messages, opts, backend)
+          Quicksilver.LlmEngine.complete(messages, opts)
+        end
       end
 
       def llm_complete_with_state(messages, state, phase, opts \\ []) do
@@ -3951,9 +4095,7 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       defp backend_supports_native_tools?(backend_key) do
-        backend_mod = Quicksilver.LlmEngine.resolve_backend(backend_key)
-        function_exported?(backend_mod, :supports_native_tools?, 0) and
-          backend_mod.supports_native_tools?()
+        Quicksilver.LlmEngine.native_tools?(backend_key)
       end
 
       @doc """
@@ -4461,8 +4603,12 @@ defmodule Memelex.Agents.Behaviour do
       end
 
       def handle_info(msg, state) do
-        Logger.warning("#{__MODULE__} received unexpected message: #{inspect(msg, limit: 3, printable_limit: 200)}")
-        {:noreply, state}
+        case handle_user_message(msg, state) do
+          {:noreply, new_state} -> {:noreply, new_state}
+          :unhandled ->
+            Logger.warning("#{__MODULE__} received unexpected message: #{inspect(msg, limit: 3, printable_limit: 200)}")
+            {:noreply, state}
+        end
       end
 
       def run_boot_sequence do
@@ -4630,8 +4776,14 @@ def schedule_work_loop(agent_t, next_phase \\ nil)
 
 def schedule_work_loop(_agent_t, next_phase) do
   # schedule_work_loop is only called when the agent should continue;
-  # use a fast 500ms default (callers have already checked execution_status)
-  base_delay = 500
+  # use a fast 500ms default (callers have already checked execution_status).
+  # If the agent is in :trickle mode, pause 8s between phases so a human
+  # can read what just happened before the next phase fires.
+  base_delay =
+    case get_play_speed() do
+      :trickle -> 8_000
+      _ -> 500
+    end
 
   # Apply cycle cooldown when starting a new cycle (transitioning to perceive)
   delay = if next_phase == :perceive do
@@ -4646,7 +4798,21 @@ def schedule_work_loop(_agent_t, next_phase) do
     base_delay
   end
 
+  if base_delay >= 1_000 do
+    Logger.info("Phase transition: #{base_delay}ms before next phase (#{next_phase || "?"})")
+  end
+
   Process.send_after(self(), :work, delay)
+end
+
+defp get_play_speed do
+  case tidbit() do
+    %Memelex.TidBit{data: %Agent{config: %{"speed" => "playing_trickle"}}} -> :trickle
+    %Memelex.TidBit{data: %Agent{config: %{"speed" => "playing_slow"}}} -> :slow
+    _ -> :fast
+  end
+rescue
+  _ -> :fast
 end
 
 # Fast scheduling for noop phases — 50ms delay for responsive idle loops

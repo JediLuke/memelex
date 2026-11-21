@@ -17,22 +17,19 @@ defmodule Memelex.Utils.AgentUtils do
             } = agent
         } = agent_t
       ) do
-    # agent_filepath = "agents/#{to_snake_case(agent.name)}.ex"
     full_file_path = Path.join(memex_env.memex_directory, agent_filepath(agent))
 
     if File.exists?(full_file_path) do
       raise "The agent file already exists: #{full_file_path}"
     else
-      # generate the code for the agent
-      {:ok, agent_code} = agent_codegen(agent_t)
-      # {:ok, agent_code} = gen_server_agent_creator(agent_module, agent.name)
+      # Ensure the per-agent directory exists. New layout puts each agent in
+      # its own subdirectory (agents/<name>/<name>.ex) — directory may not
+      # exist yet for first-time agent creation.
+      File.mkdir_p!(Path.dirname(full_file_path))
 
-      # save the new agent file inside the memex
+      {:ok, agent_code} = agent_codegen(agent_t)
       :ok = File.write!(full_file_path, agent_code)
       {:ok, full_file_path}
-
-      # # load the file into our BEAM runtime
-      # Memelex.Environment.compile_and_load_file(full_file_path)
     end
   end
 
@@ -49,8 +46,31 @@ defmodule Memelex.Utils.AgentUtils do
     Path.join(dir, agent_filepath(agent))
   end
 
+  # Canonical relative path for NEW agent files: each agent gets its own
+  # directory under `agents/`, with the .ex file inside it. Future-friendly:
+  # the directory becomes the home for prompt files, plan files, etc.
+  #
+  #   agents/hypatia_beta/hypatia_beta.ex
   def agent_filepath(%Agent{name: name}) do
-    "agents/#{to_snake_case(name)}.ex"
+    snake = to_snake_case(name)
+    "agents/#{snake}/#{snake}.ex"
+  end
+
+  @doc """
+  Resolve an agent's source file by tag. Checks the per-agent-directory layout
+  first; falls back to the flat layout for legacy agents that haven't been
+  migrated. Returns the absolute path of the file that exists, or the
+  preferred (new-layout) path if neither exists.
+  """
+  def find_agent_source_file(memex_dir, tag) when is_binary(tag) do
+    nested = Path.join([memex_dir, "agents", tag, "#{tag}.ex"])
+    flat = Path.join([memex_dir, "agents", "#{tag}.ex"])
+
+    cond do
+      File.exists?(nested) -> nested
+      File.exists?(flat) -> flat
+      true -> nested  # preferred path, even if missing
+    end
   end
 
   # def add_to_memex(%MemexConcepts.V01.Agent{} = agent) do

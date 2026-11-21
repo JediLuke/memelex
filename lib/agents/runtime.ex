@@ -35,6 +35,27 @@ defmodule Memelex.Agents.Runtime do
     check_user_chat step can read fresh unread messages
   """
 
+  # Derive Jason encoder so this struct can be embedded in tidbits
+  # (e.g. as `agent.runtime` on V03.Agent) and survive serialization to
+  # SQLite. Skip fields that hold pids/fns/process-local references —
+  # those can't be encoded and shouldn't survive a restart anyway.
+  # See V03 spec §"Runtime struct cleanup" — eventually those fields
+  # leave the struct entirely and live in the process dict.
+  @derive {Jason.Encoder,
+           except: [
+             :step_running_task,        # pid
+             :step_stream_callback,     # fn
+             :step_tidbit_state,        # in-flight TidBit, re-derived per cycle
+             :finalize_step_context,    # process-dict bridge
+             :visual_capture_pid,       # pid
+             :background_tasks,         # %{pid => ...}
+             :llm_probe_cache,          # opaque cache
+             :step_queue,               # may contain fn references
+             :step_specs,               # may contain fn references
+             :substep_queue,            # may contain fn references
+             :substep_specs             # may contain fn references
+           ]}
+
   defstruct [
     # ── Execution Control ──
     execution_status: :paused,   # :paused | :playing

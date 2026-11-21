@@ -1,5 +1,7 @@
 defmodule Memelex.My.Agents do
   alias Memelex.Lib.Structs.MemexConcepts.V01.Agent
+  alias Memelex.Lib.Structs.MemexConcepts.V01.Agent.Drive
+  alias Memelex.Lib.Structs.MemexConcepts.V03.Agent, as: V03Agent
   alias Memelex.Agents.Supervisor, as: AgentSupervisor
 
   def show do
@@ -35,11 +37,16 @@ defmodule Memelex.My.Agents do
     # later down the line, and that atom must start with Elixir. for it to already exist
     agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
 
+    # Drive is required at construction. Caller may supply one explicitly via
+    # args["drive"]; otherwise the fleet default applies. Either way, every
+    # constructed agent has a Drive in its config — the "should I run again,
+    # and if so when" question has a defined answer from cycle 0.
+    drive = resolve_drive(args["drive"])
+
     config =
-      args["config"] ||
-        %{}
-        # |> Map.put("type", "gen_server")
-        |> Map.put("mfa", {agent_module, :start_link, [[]]})
+      (args["config"] || %{})
+      |> Map.put("mfa", {agent_module, :start_link, [[]]})
+      |> Map.put("drive", drive)
 
     %Agent{} =
       structified_args =
@@ -67,11 +74,13 @@ defmodule Memelex.My.Agents do
     capitalized_name = to_camel_case(name)
     agent_module = String.to_atom("Elixir.Memelex.My.Agents." <> capitalized_name)
 
+    drive = resolve_drive(args["drive"])
+
     config =
-      args["config"] ||
-        %{}
-        |> Map.put("mfa", {agent_module, :start_link, [[]]})
-        |> Map.put("parent_uuid", parent_uuid)
+      (args["config"] || %{})
+      |> Map.put("mfa", {agent_module, :start_link, [[]]})
+      |> Map.put("parent_uuid", parent_uuid)
+      |> Map.put("drive", drive)
 
     %Agent{} =
       structified_args =
@@ -170,8 +179,9 @@ defmodule Memelex.My.Agents do
         # struct. Derive from the name, matching agent_handler's convention.
         memex_env = Memelex.Environment.get_environment()
         tag = agent_data.name |> String.downcase() |> String.replace(~r/[^a-z0-9]/, "_")
-        agents_dir = Path.join(memex_env.memex_directory, "agents")
-        file_path = Path.join(agents_dir, "#{tag}.ex")
+        # Find the source file — new per-agent-directory layout first, fall
+        # back to legacy flat layout for unmigrated agents.
+        file_path = Memelex.Utils.AgentUtils.find_agent_source_file(memex_env.memex_directory, tag)
 
         if File.exists?(file_path) do
           case Code.compile_file(file_path) do
@@ -261,9 +271,14 @@ defmodule Memelex.My.Agents do
   def find(name) when is_binary(name) do
     name_down = String.downcase(name)
     all()
-    |> Enum.find(fn %{data: %Agent{} = agent} ->
-      String.downcase(agent.name) == name_down or
-        get_in(agent.config, ["tag"]) == name_down
+    |> Enum.find(fn
+      %{data: %Agent{} = agent} ->
+        String.downcase(agent.name) == name_down or
+          get_in(agent.config, ["tag"]) == name_down
+      %{data: %V03Agent{} = agent} ->
+        String.downcase(agent.name) == name_down or
+          get_in(agent.config, ["tag"]) == name_down
+      _ -> false
     end)
   end
 
@@ -304,6 +319,23 @@ defmodule Memelex.My.Agents do
   Accepts a TidBit struct or a string name/tag to look up.
   """
   def nudge(agent), do: cast_agent(agent, :nudge)
+
+  @doc """
+  Remove a task from an agent's task queue.
+
+  Goes through the agent GenServer so the side-effect chain is atomic
+  and emits the right events:
+    1. Prune the UUID from any active project's `tasks` list (fires
+       `:tidbit_saved` for the project).
+    2. Delete the task tidbit (fires `:tidbit_deleted`).
+
+  Downstream stores (RadixCache) react to those events; the GUI updates
+  on its next push without any direct UI poke.
+
+  Accepts a TidBit (agent) or a string name/tag, plus a task UUID.
+  """
+  def remove_task(agent, task_uuid) when is_binary(task_uuid),
+    do: call_agent(agent, {:remove_task, task_uuid})
 
   def chat(agent, message) when is_binary(message), do: cast_agent(agent, {:chat_message, message})
 
@@ -488,8 +520,13 @@ defmodule Memelex.My.Agents do
   @doc "Next — execute the entire current phase, then return to paused."
   def next(agent), do: cast_agent(agent, :next_phase)
 
-  @doc "Play — auto-advance continuously. :slow = 3s delay, :fast = 500ms."
-  def play(agent, speed \\ :fast) when speed in [:slow, :fast] do
+  @doc """
+  Play — auto-advance continuously.
+    :fast    = 500ms between steps + 500ms between phases (full speed)
+    :slow    = 3s between steps (visibility)
+    :trickle = 8s between phases (human-watchable cycle pacing)
+  """
+  def play(agent, speed \\ :fast) when speed in [:slow, :fast, :trickle] do
     cast_agent(agent, {:play, speed})
   end
 
@@ -586,6 +623,26 @@ defmodule Memelex.My.Agents do
     |> String.split(~r/[^a-zA-Z0-9]+/)
     |> Enum.map(&String.capitalize(&1))
     |> Enum.join("")
+  end
+
+  # Resolve whatever the caller passed as "drive" into the serialized map
+  # form stored in config. Accepts: a %Drive{} (used as-is), a map of
+  # overrides (merged onto the default), or nil (→ fleet default).
+  # We persist as a plain map so config survives JSON round-trip cleanly;
+  # consumers lift back into a struct via Drive.from_map/1.
+  defp resolve_drive(%Drive{} = d), do: Map.from_struct(d)
+  defp resolve_drive(nil), do: Map.from_struct(Drive.default())
+  defp resolve_drive(overrides) when is_map(overrides) do
+    Drive.default()
+    |> struct(atomize_keys(overrides))
+    |> Map.from_struct()
+  end
+
+  defp atomize_keys(map) when is_map(map) do
+    Map.new(map, fn
+      {k, v} when is_binary(k) -> {String.to_atom(k), v}
+      {k, v} -> {k, v}
+    end)
   end
 
 end

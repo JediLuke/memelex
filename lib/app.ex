@@ -24,6 +24,10 @@ defmodule Memelex.App do
       {Task.Supervisor, name: Memelex.Environment.TaskSupervisor},
       # Agent process supervisor - must start before EnvironmentSupervisor (which boots agents)
       Memelex.Agents.Supervisor,
+      # Shared task supervisor for agent background work (briefing generation,
+      # tool calls, etc.) — agents `Task.Supervisor.start_child` here so the
+      # tasks get cleaned up cleanly if the agent dies.
+      {Task.Supervisor, name: Memelex.Agents.TaskSupervisor},
       Memelex.App.EnvironmentSupervisor,
       # Memelex.Utils.AudioRecorderServer,
       Memelex.LLModels.AsyncBooter,
