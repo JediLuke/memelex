@@ -12,6 +12,12 @@ defmodule Memelex.Repo do
   @doc """
   Start the Repo for a specific memex directory. Configures the database path
   to `<memex_dir>/wiki.db` and runs pending migrations.
+
+  The migrations run on an unnamed instance of the Repo first, and the named
+  `Memelex.Repo` starts only once they are done: a process that finds
+  `Memelex.Repo` running can query the memex's tables (a host's UI used to
+  read a fresh `wiki.db` between the start and the migrations and crash on
+  `no such table: tidbits`).
   """
   def start_for_memex(memex_dir) when is_binary(memex_dir) do
     db_path = Path.join(memex_dir, "wiki.db")
@@ -21,12 +27,18 @@ defmodule Memelex.Repo do
       pool_size: 5,
       journal_mode: :wal,
       busy_timeout: 5_000,
+      # exqlite applies custom pragmas before `journal_mode` and before its
+      # own `busy_timeout`, so a connection that opens while another one
+      # holds the file waits for it instead of failing with "database is
+      # locked".
+      custom_pragmas: [busy_timeout: 5_000],
       log: false
     ]
 
+    :ok = migrate(config)
+
     case __MODULE__.start_link(config) do
       {:ok, pid} ->
-        run_migrations()
         {:ok, pid}
 
       {:error, {:already_started, _pid}} ->
@@ -37,6 +49,14 @@ defmodule Memelex.Repo do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # Runs the pending migrations on an unnamed, one-connection instance of the
+  # Repo and stops it, so nothing else can reach the file meanwhile.
+  defp migrate(config) do
+    {:ok, pid} = __MODULE__.start_link(Keyword.merge(config, name: nil, pool_size: 1))
+    Ecto.Migrator.run(__MODULE__, migrations_path(), :up, all: true, dynamic_repo: pid)
+    :ok = Supervisor.stop(pid)
   end
 
   @doc "Stop the Repo (used when switching memexes)."
@@ -52,10 +72,6 @@ defmodule Memelex.Repo do
           5_000 -> :ok
         end
     end
-  end
-
-  defp run_migrations do
-    Ecto.Migrator.run(__MODULE__, migrations_path(), :up, all: true)
   end
 
   # Resolve the migrations directory from the loaded module's beam path.
