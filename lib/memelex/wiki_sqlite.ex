@@ -56,7 +56,33 @@ defmodule Memelex.WikiSqlite do
     |> Enum.map(&hydrate/1)
   end
 
-  def find_all(_), do: []
+  @doc """
+  Find tidbits whose title or body contains `text`, case-insensitively
+  (SQLite's LIKE: ASCII letters fold case, others match exactly). Title
+  matches come first, then body-only matches, each sorted by title. Deleted
+  tidbits are left out. `%`, `_` and `\\` in `text` match themselves.
+
+  Any other query raises: there is no clause that answers `[]` to a query
+  this backend does not understand.
+  """
+  def find_all(text) when is_binary(text) do
+    pattern = "%" <> escape_like(text) <> "%"
+
+    from(t in Tidbit,
+      where:
+        t.deleted == false and
+          (fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
+             fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern)),
+      order_by: [
+        desc: fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern),
+        asc: t.title
+      ]
+    )
+    |> Repo.all()
+    |> Enum.map(&hydrate/1)
+  end
+
+  defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   # ── Writes ─────────────────────────────────────────────────────────────
 
