@@ -92,6 +92,21 @@ defmodule Memelex.WikiSqlite do
     {tidbits, total}
   end
 
+  @doc """
+  The `limit` most recently modified tidbits, newest first (a tidbit never
+  modified counts from its `created`; ties by title). Deleted tidbits are
+  left out. Only those `limit` are read and hydrated.
+  """
+  def recent(limit) when is_integer(limit) and limit >= 0 do
+    from(t in Tidbit,
+      where: t.deleted == false,
+      order_by: [desc: fragment("COALESCE(?, ?)", t.modified, t.created), asc: t.title],
+      limit: ^limit
+    )
+    |> Repo.all()
+    |> Enum.map(&hydrate/1)
+  end
+
   defp text_query(text) do
     pattern = like_pattern(text)
 

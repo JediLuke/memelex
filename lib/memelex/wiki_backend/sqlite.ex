@@ -25,6 +25,9 @@ defmodule Memelex.WikiBackend.Sqlite do
   def search(text, limit), do: WikiSqlite.search(text, limit)
 
   @impl true
+  def recent(limit), do: WikiSqlite.recent(limit)
+
+  @impl true
   def create(%Memelex.TidBit{} = tidbit), do: WikiSqlite.create(tidbit)
 
   @impl true
