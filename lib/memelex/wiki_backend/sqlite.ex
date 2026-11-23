@@ -22,6 +22,9 @@ defmodule Memelex.WikiBackend.Sqlite do
   def find_all(query), do: WikiSqlite.find_all(query)
 
   @impl true
+  def search(text, limit), do: WikiSqlite.search(text, limit)
+
+  @impl true
   def create(%Memelex.TidBit{} = tidbit), do: WikiSqlite.create(tidbit)
 
   @impl true

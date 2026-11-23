@@ -118,6 +118,9 @@ defmodule Memelex.My.Wiki do
 
   def find_all(query), do: backend().find_all(query)
 
+  @doc "Tidbits whose title or body contains `text`: `{first limit, total}` (`Memelex.WikiBackend.search/2`)."
+  def search(text, limit), do: backend().search(text, limit)
+
   # Shorthand for when all you want is the titles
   def find_all(query, key_opt) when key_opt in [:t, :title] do
     find_all(query) |> Enum.map(& &1.title)

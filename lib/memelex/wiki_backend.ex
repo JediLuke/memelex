@@ -40,6 +40,9 @@ defmodule Memelex.WikiBackend do
   @doc "Filtered query. Accepts keyword or map (e.g. `[tagged: \"my_agents\"]`)."
   @callback find_all(query()) :: [TidBit.t()]
 
+  @doc "Title-or-body text search: the first `limit` matches (title matches first) and the total count."
+  @callback search(text :: binary(), limit :: non_neg_integer()) :: {[TidBit.t()], non_neg_integer()}
+
   @doc "Persist a brand-new tidbit."
   @callback create(TidBit.t()) :: result(TidBit.t())
 

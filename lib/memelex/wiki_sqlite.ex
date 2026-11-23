@@ -66,21 +66,55 @@ defmodule Memelex.WikiSqlite do
   this backend does not understand.
   """
   def find_all(text) when is_binary(text) do
-    pattern = "%" <> escape_like(text) <> "%"
+    text
+    |> text_query()
+    |> text_order(text)
+    |> Repo.all()
+    |> Enum.map(&hydrate/1)
+  end
+
+  @doc """
+  The first `limit` tidbits `find_all/1` would return for `text`, in its
+  order, and how many match in all: `{tidbits, total}`. Only those `limit`
+  are read and hydrated, so a short query in a large memex stays cheap.
+  """
+  def search(text, limit) when is_binary(text) and is_integer(limit) and limit >= 0 do
+    query = text_query(text)
+    total = Repo.aggregate(query, :count)
+
+    tidbits =
+      query
+      |> text_order(text)
+      |> limit(^limit)
+      |> Repo.all()
+      |> Enum.map(&hydrate/1)
+
+    {tidbits, total}
+  end
+
+  defp text_query(text) do
+    pattern = like_pattern(text)
 
     from(t in Tidbit,
       where:
         t.deleted == false and
           (fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
-             fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern)),
+             fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern))
+    )
+  end
+
+  defp text_order(query, text) do
+    pattern = like_pattern(text)
+
+    from(t in query,
       order_by: [
         desc: fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern),
         asc: t.title
       ]
     )
-    |> Repo.all()
-    |> Enum.map(&hydrate/1)
   end
+
+  defp like_pattern(text), do: "%" <> escape_like(text) <> "%"
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
