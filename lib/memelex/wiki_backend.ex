@@ -46,6 +46,14 @@ defmodule Memelex.WikiBackend do
   @doc "The `limit` most recently modified tidbits, newest first."
   @callback recent(limit :: non_neg_integer()) :: [TidBit.t()]
 
+  @doc """
+  A cheap summary of the wiki's live tidbits: their count and the newest
+  `modified` (or `created`, for a tidbit never modified). It moves when a
+  tidbit is created, updated or deleted, so a caller holding a copy of the
+  wiki can re-read it only when this changed.
+  """
+  @callback fingerprint() :: {non_neg_integer(), binary() | nil}
+
   @doc "Persist a brand-new tidbit."
   @callback create(TidBit.t()) :: result(TidBit.t())
 

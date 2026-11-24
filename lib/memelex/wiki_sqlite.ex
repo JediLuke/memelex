@@ -107,6 +107,18 @@ defmodule Memelex.WikiSqlite do
     |> Enum.map(&hydrate/1)
   end
 
+  @doc """
+  The live tidbits' count and the newest `COALESCE(modified, created)`, in
+  one query that reads no tidbit (`Memelex.WikiBackend.fingerprint/0`).
+  """
+  def fingerprint do
+    from(t in Tidbit,
+      where: t.deleted == false,
+      select: {count(t.uuid), max(fragment("COALESCE(?, ?)", t.modified, t.created))}
+    )
+    |> Repo.one()
+  end
+
   defp text_query(text) do
     pattern = like_pattern(text)
 

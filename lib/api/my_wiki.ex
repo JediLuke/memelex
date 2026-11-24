@@ -124,6 +124,9 @@ defmodule Memelex.My.Wiki do
   @doc "The `limit` most recently modified tidbits, newest first (`Memelex.WikiBackend.recent/1`)."
   def recent(limit), do: backend().recent(limit)
 
+  @doc "The live tidbits' count and newest modification (`Memelex.WikiBackend.fingerprint/0`): cheap, reads no tidbit."
+  def fingerprint, do: backend().fingerprint()
+
   # Shorthand for when all you want is the titles
   def find_all(query, key_opt) when key_opt in [:t, :title] do
     find_all(query) |> Enum.map(& &1.title)

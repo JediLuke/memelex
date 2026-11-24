@@ -28,6 +28,9 @@ defmodule Memelex.WikiBackend.Sqlite do
   def recent(limit), do: WikiSqlite.recent(limit)
 
   @impl true
+  def fingerprint, do: WikiSqlite.fingerprint()
+
+  @impl true
   def create(%Memelex.TidBit{} = tidbit), do: WikiSqlite.create(tidbit)
 
   @impl true
