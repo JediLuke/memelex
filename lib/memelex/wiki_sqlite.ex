@@ -144,7 +144,7 @@ defmodule Memelex.WikiSqlite do
         dynamic([t], ^acc and fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern))
       end)
 
-    from(t in query, order_by: [desc: ^title_holds_all, asc: t.title])
+    from(t in query, order_by: ^[desc: title_holds_all, asc: :title])
   end
 
   defp like_patterns(text), do: text |> String.split() |> Enum.map(&like_pattern/1)
