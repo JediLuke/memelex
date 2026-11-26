@@ -57,10 +57,14 @@ defmodule Memelex.WikiSqlite do
   end
 
   @doc """
-  Find tidbits whose title or body contains `text`, case-insensitively
-  (SQLite's LIKE: ASCII letters fold case, others match exactly). Title
-  matches come first, then body-only matches, each sorted by title. Deleted
-  tidbits are left out. `%`, `_` and `\\` in `text` match themselves.
+  Find tidbits that hold every word of `text` (split on whitespace), each
+  in the title or the body, in any order, case-insensitively (SQLite's LIKE:
+  ASCII letters fold case, others match exactly): `shed roof` finds "Shed:
+  roof" and a "garden shed" whose body says "roof". A word matches inside a
+  longer word, as one word always has. Tidbits whose title holds every word
+  come first, then the rest, each sorted by title. Deleted tidbits are left
+  out. `%`, `_` and `\\` in `text` match themselves. Text with no word
+  (empty or only spaces) matches every live tidbit.
 
   Any other query raises: there is no clause that answers `[]` to a query
   this backend does not understand.
@@ -120,26 +124,30 @@ defmodule Memelex.WikiSqlite do
   end
 
   defp text_query(text) do
-    pattern = like_pattern(text)
-
-    from(t in Tidbit,
-      where:
-        t.deleted == false and
-          (fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
-             fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern))
-    )
+    text
+    |> like_patterns()
+    |> Enum.reduce(from(t in Tidbit, where: t.deleted == false), fn pattern, query ->
+      from(t in query,
+        where:
+          fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
+            fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern)
+      )
+    end)
   end
 
+  # Title matches first: a tidbit whose title holds every word.
   defp text_order(query, text) do
-    pattern = like_pattern(text)
+    title_holds_all =
+      text
+      |> like_patterns()
+      |> Enum.reduce(dynamic(true), fn pattern, acc ->
+        dynamic([t], ^acc and fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern))
+      end)
 
-    from(t in query,
-      order_by: [
-        desc: fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern),
-        asc: t.title
-      ]
-    )
+    from(t in query, order_by: [desc: ^title_holds_all, asc: t.title])
   end
+
+  defp like_patterns(text), do: text |> String.split() |> Enum.map(&like_pattern/1)
 
   defp like_pattern(text), do: "%" <> escape_like(text) <> "%"
 
