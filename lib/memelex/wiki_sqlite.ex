@@ -159,16 +159,22 @@ defmodule Memelex.WikiSqlite do
     end)
   end
 
-  # Title matches first: a tidbit whose title holds every word.
+  # Title matches first: a tidbit whose title holds every word. Text with no
+  # word orders by title alone: its `dynamic(true)` would reach SQLite as
+  # `ORDER BY 1`, which sorts by the first column (the uuid), not a constant.
   defp text_order(query, text) do
-    title_holds_all =
-      text
-      |> like_patterns()
-      |> Enum.reduce(dynamic(true), fn pattern, acc ->
-        dynamic([t], ^acc and fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern))
-      end)
+    case like_patterns(text) do
+      [] ->
+        from(t in query, order_by: [asc: t.title])
 
-    from(t in query, order_by: ^[desc: title_holds_all, asc: :title])
+      [first | rest] ->
+        title_holds_all =
+          Enum.reduce(rest, dynamic([t], fragment("? LIKE ? ESCAPE '\\'", t.title, ^first)), fn pattern, acc ->
+            dynamic([t], ^acc and fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern))
+          end)
+
+        from(t in query, order_by: ^[desc: title_holds_all, asc: :title])
+    end
   end
 
   defp like_patterns(text), do: text |> String.split() |> Enum.map(&like_pattern/1)
