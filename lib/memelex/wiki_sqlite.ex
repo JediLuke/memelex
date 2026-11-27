@@ -147,6 +147,11 @@ defmodule Memelex.WikiSqlite do
     |> Repo.one()
   end
 
+  # The body is matched as the text it holds, not as the JSON stored: `data`
+  # keeps a string JSON-encoded (`"..."`, `\"`, `\\`, `\n`), so a LIKE on the
+  # column missed every quote and backslash a user typed and matched the
+  # escapes. `json_extract(data, '$')` reads the string back; a row that is
+  # not JSON is matched as it stands, as `decode_json_data/1` reads it.
   defp text_query(text) do
     text
     |> like_patterns()
@@ -154,7 +159,13 @@ defmodule Memelex.WikiSqlite do
       from(t in query,
         where:
           fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
-            fragment("? LIKE ? ESCAPE '\\'", t.data, ^pattern)
+            fragment(
+              "(CASE WHEN json_valid(?) THEN json_extract(?, '$') ELSE ? END) LIKE ? ESCAPE '\\'",
+              t.data,
+              t.data,
+              t.data,
+              ^pattern
+            )
       )
     end)
   end
