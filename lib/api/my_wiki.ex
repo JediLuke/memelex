@@ -121,6 +121,9 @@ defmodule Memelex.My.Wiki do
   @doc "Tidbits whose title or body contains `text`: `{first limit, total}` (`Memelex.WikiBackend.search/2`)."
   def search(text, limit), do: backend().search(text, limit)
 
+  @doc "Tidbits tagged `tag` that hold every word of `text`: `{first limit, total}` (`Memelex.WikiBackend.search_tagged/3`)."
+  def search_tagged(tag, text, limit), do: backend().search_tagged(tag, text, limit)
+
   @doc "The `limit` most recently modified tidbits, newest first (`Memelex.WikiBackend.recent/1`)."
   def recent(limit), do: backend().recent(limit)
 

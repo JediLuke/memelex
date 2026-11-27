@@ -43,6 +43,10 @@ defmodule Memelex.WikiBackend do
   @doc "Title-or-body text search: the first `limit` matches (title matches first) and the total count."
   @callback search(text :: binary(), limit :: non_neg_integer()) :: {[TidBit.t()], non_neg_integer()}
 
+  @doc "`search/2` within one tag (exact match); text with no word lists the whole tag, by title."
+  @callback search_tagged(tag :: binary(), text :: binary(), limit :: non_neg_integer()) ::
+              {[TidBit.t()], non_neg_integer()}
+
   @doc "The `limit` most recently modified tidbits, newest first."
   @callback recent(limit :: non_neg_integer()) :: [TidBit.t()]
 

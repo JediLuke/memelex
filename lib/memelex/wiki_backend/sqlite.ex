@@ -25,6 +25,9 @@ defmodule Memelex.WikiBackend.Sqlite do
   def search(text, limit), do: WikiSqlite.search(text, limit)
 
   @impl true
+  def search_tagged(tag, text, limit), do: WikiSqlite.search_tagged(tag, text, limit)
+
+  @impl true
   def recent(limit), do: WikiSqlite.recent(limit)
 
   @impl true
