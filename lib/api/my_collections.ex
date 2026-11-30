@@ -81,6 +81,13 @@ defmodule Memelex.My.Collections do
   #   }, save?: true)
   # end
 
+  @doc """
+  Whether `tidbit` is a collection: its data is a `Collection` (pure, so a
+  caller can pick collections out of tidbits it already holds).
+  """
+  def collection?(%Memelex.TidBit{data: %Collection{}}), do: true
+  def collection?(%Memelex.TidBit{}), do: false
+
   # this should return all TidBits of type "collection" but filter out sub-collections
   def all do
     # TODO remove sub-collections here

@@ -143,4 +143,10 @@ defmodule Memelex.My.CollectionsTest do
     assert uuids(Collections.resolve(stored)) == [a.uuid]
     assert {[%{uuid: ^uuid}], []} = Collections.members(stored, [reload(a)])
   end
+
+  test "collection?/1 tells a stored collection from any other tidbit" do
+    assert Collections.collection?(reload(Collections.new("A list")))
+    assert Collections.collection?(reload(Collections.new("A tag", kind: {:tag, "t"})))
+    refute Collections.collection?(reload(note("plain")))
+  end
 end
