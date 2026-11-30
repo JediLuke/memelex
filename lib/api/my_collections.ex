@@ -99,24 +99,174 @@ defmodule Memelex.My.Collections do
     all() |> Enum.map(& &1.title)
   end
 
-  def add_to(tidbit_uuid, %Memelex.TidBit{} = t) when is_binary(tidbit_uuid) do
-    add_to(Memelex.My.Wiki.get!(tidbit_uuid), t)
+  @collection_tag "my_collections"
+
+  @doc """
+  Make and save a collection called `name`, tagged `#{@collection_tag}`.
+
+  `kind:` is `:list` (default: hand-picked members in order, `ordered_list`)
+  or `{:tag, tag}` (every tidbit carrying `tag`, `tag_query`).
+  """
+  def new(name, opts \\ []) when is_binary(name) do
+    {type, items} =
+      case Keyword.get(opts, :kind, :list) do
+        :list -> {"ordered_list", []}
+        {:tag, tag} when is_binary(tag) -> {"tag_query", %{"tags" => [tag], "match" => "any"}}
+      end
+
+    Wiki.new(%{
+      title: name,
+      type: ["struct", Collection],
+      tags: [@collection_tag],
+      data: %Collection{Collection.new(%{"name" => name}) | type: type, items: items}
+    })
   end
 
-  # appends a tidbit to a collection
+  @doc "Rename a collection: its title and `data.name` together, in one write."
+  def rename(%Memelex.TidBit{data: %Collection{} = c} = collection_t, name) when is_binary(name) do
+    {:ok, _renamed} = Wiki.update(%{collection_t | title: name}, %{data: %{c | name: name}})
+  end
+
+  @doc """
+  Append `tidbit` to a List collection, in one write to the collection (the
+  member is not written). A member already present is a no-op; a collection
+  that would hold itself, directly or through a nested List, is refused.
+  """
+  def add(%Memelex.TidBit{data: %Collection{type: "ordered_list"} = c} = collection_t, %Memelex.TidBit{} = t) do
+    cond do
+      t.uuid in item_uuids(c.items) ->
+        {:ok, collection_t}
+
+      t.uuid == collection_t.uuid or holds?(t, collection_t.uuid, MapSet.new()) ->
+        {:error, :would_contain_itself}
+
+      true ->
+        put_items(collection_t, c.items ++ [%{"uuid" => t.uuid, "title" => t.title}])
+    end
+  end
+
+  def add(%Memelex.TidBit{data: %Collection{type: type}}, %Memelex.TidBit{}),
+    do: {:error, {:not_a_list, type}}
+
+  @doc "Deprecated: `add/2`, collection first. Returns the collection."
+  def add_to(collection_uuid, %Memelex.TidBit{} = t) when is_binary(collection_uuid) do
+    add_to(Wiki.get!(collection_uuid), t)
+  end
+
   def add_to(%Memelex.TidBit{data: %Collection{}} = collection_t, %Memelex.TidBit{} = t) do
-    # TODO this should also add something to the tidbit we're adding, ...
-
-    # put something in the metadata of the TidBit we're adding, about being part of a collection
-    {:ok, _modified_t} =
-      Memelex.My.Wiki.update(t, {:part_of_collection, collection_t})
-
-    # modify the collection to include the new item
-    {:ok, modified_collection_t} =
-      Memelex.My.Wiki.update(collection_t, %{add_item_to_this_collection: t})
-
+    {:ok, modified_collection_t} = add(collection_t, t)
     modified_collection_t
   end
+
+  @doc "Take `uuid` out of a List collection, in one write."
+  def remove(%Memelex.TidBit{data: %Collection{type: "ordered_list"} = c} = collection_t, uuid)
+      when is_binary(uuid) do
+    put_items(collection_t, Enum.reject(c.items, &(item_uuid(&1) == uuid)))
+  end
+
+  @doc "Move member `uuid` of a List collection to position `index` (0-based), in one write."
+  def move(%Memelex.TidBit{data: %Collection{type: "ordered_list"} = c} = collection_t, uuid, index)
+      when is_binary(uuid) and is_integer(index) and index >= 0 do
+    {[item], rest} = Enum.split_with(c.items, &(item_uuid(&1) == uuid))
+    put_items(collection_t, List.insert_at(rest, index, item))
+  end
+
+  @doc """
+  The members of a collection among `tidbits` (pure: reads no storage).
+
+  Returns `{live_members, missing_refs}`. For a List, `live_members` keep the
+  List's order and `missing_refs` are its items whose tidbit is not in
+  `tidbits` (deleted); the other kinds have no missing refs.
+  """
+  def members(%Memelex.TidBit{data: %Collection{type: "ordered_list", items: items}}, tidbits)
+      when is_list(items) and is_list(tidbits) do
+    by_uuid = Map.new(tidbits, &{&1.uuid, &1})
+
+    {live, missing} =
+      Enum.reduce(items, {[], []}, fn item, {live, missing} ->
+        case Map.fetch(by_uuid, item_uuid(item)) do
+          {:ok, t} -> {[t | live], missing}
+          :error -> {live, [item | missing]}
+        end
+      end)
+
+    {Enum.reverse(live), Enum.reverse(missing)}
+  end
+
+  def members(%Memelex.TidBit{data: %Collection{type: "tag_query", items: config}}, tidbits)
+      when is_map(config) and is_list(tidbits) do
+    tags = config |> config_value(:tags) |> Enum.map(&to_string/1)
+    match_all? = to_string(config_value(config, :match) || "any") == "all"
+
+    live =
+      Enum.filter(tidbits, fn t ->
+        tidbit_tags = Enum.map(t.tags, &to_string/1)
+        if match_all?, do: Enum.all?(tags, &(&1 in tidbit_tags)), else: Enum.any?(tags, &(&1 in tidbit_tags))
+      end)
+
+    {live, []}
+  end
+
+  def members(%Memelex.TidBit{data: %Collection{type: "backlinks", items: config}}, tidbits)
+      when is_map(config) and is_list(tidbits) do
+    target = config_value(config, :target_uuid)
+    {Enum.filter(tidbits, fn t -> Enum.any?(t.links, &(link_uuid(&1) == target)) end), []}
+  end
+
+  def members(%Memelex.TidBit{data: %Collection{type: "search", items: config}}, tidbits)
+      when is_map(config) and is_list(tidbits) do
+    words = config |> config_value(:query) |> String.downcase() |> String.split()
+
+    live =
+      Enum.filter(tidbits, fn t ->
+        text = String.downcase("#{t.title} #{if is_binary(t.data), do: t.data, else: ""}")
+        Enum.all?(words, &String.contains?(text, &1))
+      end)
+
+    {live, []}
+  end
+
+  @doc "The List collections among `collections` that hold `tidbit` (pure)."
+  def containing(%Memelex.TidBit{uuid: uuid}, collections) when is_list(collections) do
+    Enum.filter(collections, fn
+      %Memelex.TidBit{data: %Collection{type: "ordered_list", items: items}} -> uuid in item_uuids(items)
+      _other -> false
+    end)
+  end
+
+  @doc "Soft-delete the collection tidbit; its members are untouched."
+  def delete(%Memelex.TidBit{data: %Collection{}} = collection_t), do: Wiki.delete(collection_t)
+
+  defp put_items(%Memelex.TidBit{data: %Collection{} = c} = collection_t, items) do
+    Wiki.update(collection_t, %{data: %{c | items: items}})
+  end
+
+  defp item_uuids(items), do: Enum.map(items, &item_uuid/1)
+
+  defp item_uuid(%{"uuid" => uuid}), do: uuid
+  defp item_uuid(%{uuid: uuid}), do: uuid
+  defp item_uuid(uuid) when is_binary(uuid), do: uuid
+
+  defp link_uuid(%{"uuid" => uuid}), do: uuid
+  defp link_uuid(%{uuid: uuid}), do: uuid
+
+  defp config_value(config, key), do: Map.get(config, key, Map.get(config, Atom.to_string(key)))
+
+  # Does `t` (a List collection) hold `uuid`, directly or through nested Lists?
+  defp holds?(%Memelex.TidBit{data: %Collection{type: "ordered_list", items: items}, uuid: own}, uuid, seen) do
+    uuids = item_uuids(items)
+    seen = MapSet.put(seen, own)
+
+    uuid in uuids or
+      Enum.any?(uuids -- MapSet.to_list(seen), fn member_uuid ->
+        case Wiki.get(member_uuid) do
+          {:ok, member} -> holds?(member, uuid, seen)
+          {:error, :not_found} -> false
+        end
+      end)
+  end
+
+  defp holds?(%Memelex.TidBit{}, _uuid, _seen), do: false
 
   # def create_tidref_list(tidbits) do
   #   recursively_create_list(tidbits, [])

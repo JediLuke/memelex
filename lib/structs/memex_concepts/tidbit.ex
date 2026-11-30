@@ -616,56 +616,6 @@ defmodule Memelex.TidBit do
     %{tidbit | data: %{tidbit.data | items: new_items}}
   end
 
-  def modify(
-        %__MODULE__{} = tidbit,
-        {:part_of_collection, %Memelex.TidBit{type: ["struct", Collection]} = collection_t}
-      ) do
-    # new_items = c_items ++ [%{uuid: t_uuid, title: t_title, type: t_type}]
-    # %{tidbit | data: %{tidbit.data | items: new_items}}
-
-    # case meta do
-    #   [] ->
-    #     # %{tidbit | meta: [%{"urgency" => 1, "importance" => 1}]}
-    #     %{tidbit | meta: [%{"priority" => 1}]}
-
-    #   [%{"part_of_collections" => p} = t_meta] when is_integer(p) and p >= 0 ->
-    #     %{tidbit | meta: [Map.merge(t_meta, %{"priority" => p + 1})]}
-
-    #   [t_meta] when is_map(t_meta) ->
-    #     # the TidBit has a meta field, but it's not a map with a priority key
-    #     %{tidbit | meta: [Map.merge(t_meta, %{"priority" => 1})]}
-    # end
-
-
-    # %{tidbit | meta: %{tidbit.data | items: new_items}}
-
-    new_meta =
-      case m = tidbit.meta do
-        # [] ->
-        #   # %{tidbit | meta: [%{"urgency" => 1, "importance" => 1}]}
-        #   %{tidbit | meta: [%{"priority" => 1}]}
-
-        # [%{"priority" => p} = t_meta] when is_integer(p) and p >= 0 ->
-        #   %{tidbit | meta: [Map.merge(t_meta, %{"priority" => p + 1})]}
-
-        # [t_meta] when is_map(t_meta) ->
-        #   # the TidBit has a meta field, but it's not a map with a priority key
-        #   %{tidbit | meta: [Map.merge(t_meta, %{"priority" => 1})]}
-
-        #TODO maybe change this to "member_of_these_collections
-        %{"member_of_these_collections" => collections_list} ->
-          Map.merge(m, %{"member_of_these_collections" => collections_list ++ [collection_t.uuid]})
-
-        m when is_map(m) ->
-          Map.merge(m, %{"member_of_these_collections" => [collection_t.uuid]})
-
-        # _otherwise ->
-        #   raise "couldn't match META"
-      end
-
-    %{tidbit | meta: new_meta}
-  end
-
   def due_date(%__MODULE__{} = t) do
     case t do
       %{meta: [%{"due_date" => due_date}]} ->
