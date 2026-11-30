@@ -152,6 +152,12 @@ defmodule Memelex.WikiSqlite do
   # column missed every quote and backslash a user typed and matched the
   # escapes. `json_extract(data, '$')` reads the string back; a row that is
   # not JSON is matched as it stands, as `decode_json_data/1` reads it.
+  #
+  # A body that is a JSON object (a struct: a collection, a project, an
+  # agent) is matched by the words a person wrote in it, its text `name` and
+  # `description`, never by its field names, uuids or defaults: "uuid" or
+  # "priority" listed every collection or project (Merlinex F-152). Any other
+  # JSON (a list, a number) has no text to match.
   defp text_query(text) do
     text
     |> like_patterns()
@@ -160,7 +166,22 @@ defmodule Memelex.WikiSqlite do
         where:
           fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
             fragment(
-              "(CASE WHEN json_valid(?) THEN json_extract(?, '$') ELSE ? END) LIKE ? ESCAPE '\\'",
+              """
+              (CASE WHEN json_valid(?) THEN
+                 CASE json_type(?)
+                   WHEN 'text' THEN json_extract(?, '$')
+                   WHEN 'object' THEN
+                     (CASE WHEN json_type(?, '$.name') = 'text' THEN json_extract(?, '$.name') ELSE '' END)
+                     || char(10) ||
+                     (CASE WHEN json_type(?, '$.description') = 'text' THEN json_extract(?, '$.description') ELSE '' END)
+                 END
+               ELSE ? END) LIKE ? ESCAPE '\\'
+              """,
+              t.data,
+              t.data,
+              t.data,
+              t.data,
+              t.data,
               t.data,
               t.data,
               t.data,
