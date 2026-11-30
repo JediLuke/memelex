@@ -492,8 +492,11 @@ defmodule Memelex.WikiSqlite do
   defp rebuild_struct(CollectionV1, map), do: generic_rebuild(CollectionV1, map)
   defp rebuild_struct(mod, map) when is_atom(mod), do: generic_rebuild(mod, map)
 
+  # `Code.ensure_loaded?/1` first: test and dev load modules lazily, and
+  # `function_exported?/3` is false for a module nothing has loaded yet, so a
+  # fresh boot read every stored struct back as a plain map (Merlinex F-141).
   defp generic_rebuild(mod, map) when is_map(map) do
-    if function_exported?(mod, :__struct__, 0) do
+    if Code.ensure_loaded?(mod) and function_exported?(mod, :__struct__, 0) do
       fields =
         Enum.reduce(map, %{}, fn {k, v}, acc ->
           case safe_existing_atom(k) do

@@ -144,6 +144,23 @@ defmodule Memelex.My.CollectionsTest do
     assert {[%{uuid: ^uuid}], []} = Collections.members(stored, [reload(a)])
   end
 
+  test "a stored collection reads back as a Collection when nothing has loaded the module yet (a fresh boot)" do
+    c = Collections.new("After a restart")
+    a = note("member")
+    {:ok, _} = Collections.add(reload(c), a)
+
+    # A fresh VM loads modules lazily: unload Collection so the read below is
+    # the first thing to need it, as it is after Luke's app restarts.
+    :code.purge(Collection)
+    :code.delete(Collection)
+    refute :code.is_loaded(Collection)
+
+    stored = reload(c)
+    assert %Collection{name: "After a restart"} = stored.data
+    assert {:ok, _} = Collections.rename(stored, "Renamed")
+    assert %{title: "Renamed", data: %Collection{name: "Renamed"}} = reload(c)
+  end
+
   test "collection?/1 tells a stored collection from any other tidbit" do
     assert Collections.collection?(reload(Collections.new("A list")))
     assert Collections.collection?(reload(Collections.new("A tag", kind: {:tag, "t"})))
