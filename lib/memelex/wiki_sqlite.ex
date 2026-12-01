@@ -36,11 +36,19 @@ defmodule Memelex.WikiSqlite do
     end
   end
 
-  @doc "Get all tidbits, fully hydrated. Excludes deleted by default."
+  @doc """
+  Get all tidbits, fully hydrated, in the order they were made (SQLite's
+  rowid: a save updates its row in place, so a tidbit keeps its place
+  whatever it is changed to). Excludes deleted by default.
+
+  The order is asked for, not left to the query plan: with no ORDER BY,
+  SQLite reads through the partial status index, so a tidbit whose status
+  changed (a TODO ticked done) moved to its status's group at the end.
+  """
   def all(opts \\ []) do
     include_deleted = Keyword.get(opts, :include_deleted, false)
 
-    query = from(t in Tidbit)
+    query = from(t in Tidbit, order_by: fragment("rowid"))
     query = if include_deleted, do: query, else: from(t in query, where: t.deleted == false)
 
     Repo.all(query) |> Enum.map(&hydrate/1)
