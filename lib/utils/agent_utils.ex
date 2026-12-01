@@ -231,7 +231,7 @@ defmodule Memelex.Utils.AgentUtils do
       def step_phases, do: [:perceive, :plan, :act, :adapt]
 
       def step_log_dir do
-        Path.join([System.user_home!(), "memex", "JediLuke", "agents", "logs", "#{tag}"])
+        Path.join([Memelex.Utils.EnviroTools.home_dir(), "memex", "JediLuke", "agents", "logs", "#{tag}"])
       end
 
       # ── Phase Step Descriptions ──

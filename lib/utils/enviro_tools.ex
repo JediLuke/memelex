@@ -4,6 +4,19 @@ defmodule Memelex.Utils.EnviroTools do
   """
   require Logger
 
+  @doc """
+  The home directory memelex builds its default paths under (a new env's
+  `<home>/memex/<env>` and its backups, the `<home>/.memex` dotfile):
+  `config :memelex, home_dir:` when set, so a test instance keeps them under
+  its own directory, else the user's home (Merlinex M-19).
+  """
+  def home_dir do
+    case Application.fetch_env(:memelex, :home_dir) do
+      {:ok, dir} when is_binary(dir) -> dir
+      :error -> System.user_home!()
+    end
+  end
+
   def start_new_memex do
     Logger.info("creating a new Memex environment...")
 
@@ -53,8 +66,8 @@ defmodule Memelex.Utils.EnviroTools do
   def build_new_memex(env_name) when is_bitstring(env_name) do
     IO.puts("building a new Memex env called `#{env_name}`...")
 
-    memex_env_directory = "#{System.user_home!()}/memex/#{env_name}"
-    memex_backups_dir = "#{System.user_home!()}/memex/backups/#{env_name}"
+    memex_env_directory = "#{home_dir()}/memex/#{env_name}"
+    memex_backups_dir = "#{home_dir()}/memex/backups/#{env_name}"
 
     save_in_default_dir? =
       IO.gets("Can we save memex data in the new directory `#{memex_env_directory}`? [y/n]: ")
@@ -118,7 +131,7 @@ defmodule Memelex.Utils.EnviroTools do
   end
 
   def write_new_memex_dotfile(env_map) do
-    memex_dotfile = "#{System.user_home!()}/.memex"
+    memex_dotfile = "#{home_dir()}/.memex"
     :ok = Memelex.Utils.FileIO.writemap(memex_dotfile, env_map)
     {:ok, memex_dotfile}
   end

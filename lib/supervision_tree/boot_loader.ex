@@ -69,11 +69,9 @@ defmodule Memelex.App.BootLoader do
   end
 
   def dotfile do
-    # Get the current user's home directory
-    home_dir = System.user_home()
-
-    # Construct the path to the .memex file in the home directory
-    Path.join(home_dir, ".memex")
+    # The .memex file in memelex's home directory (the user's, unless
+    # `config :memelex, home_dir:` names another)
+    Path.join(Memelex.Utils.EnviroTools.home_dir(), ".memex")
   end
 
   # TODO
