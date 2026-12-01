@@ -1,0 +1,42 @@
+defmodule Memelex.Utils.EnviroToolsHomeDirTest do
+  @moduledoc """
+  `EnviroTools.home_dir/0` is the one home memelex builds its default paths
+  under (Merlinex M-19): `config :memelex, home_dir:` when set, else the
+  user's home; any other value is a configuration bug and crashes.
+
+  The cases change the application env, so the module runs alone (async:
+  false) and puts the value it found back after each case. Nothing here reads
+  or writes a file: `home_dir/0` only returns a path.
+  """
+  use ExUnit.Case, async: false
+
+  alias Memelex.Utils.EnviroTools
+
+  setup do
+    found = Application.fetch_env(:memelex, :home_dir)
+
+    on_exit(fn ->
+      case found do
+        {:ok, dir} -> Application.put_env(:memelex, :home_dir, dir)
+        :error -> Application.delete_env(:memelex, :home_dir)
+      end
+    end)
+
+    :ok
+  end
+
+  test "a configured home_dir is the home" do
+    Application.put_env(:memelex, :home_dir, "/home/nobody/memelex_home")
+    assert EnviroTools.home_dir() == "/home/nobody/memelex_home"
+  end
+
+  test "with no home_dir configured, the home is the user's home" do
+    Application.delete_env(:memelex, :home_dir)
+    assert EnviroTools.home_dir() == System.user_home!()
+  end
+
+  test "a home_dir that is not a path string crashes" do
+    Application.put_env(:memelex, :home_dir, :not_a_path)
+    assert_raise CaseClauseError, fn -> EnviroTools.home_dir() end
+  end
+end
