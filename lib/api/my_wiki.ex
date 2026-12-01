@@ -311,11 +311,22 @@ defmodule Memelex.My.Wiki do
   def delete([]), do: :ok
 
   def delete([tidbit | rest]) do
-    backend().delete(tidbit)
+    delete(tidbit)
     delete(rest)
   end
 
-  def delete(query), do: backend().delete(query)
+  # A delete is announced as `{:tidbit_deleted, uuid}`, as `save/1`
+  # announces `{:tidbit_saved, _}`: an app that shows the wiki (Merlinex's
+  # sidebar, TodoMe's list) hears a delete another app made at once
+  # (Merlinex M-325).
+  def delete(query) do
+    result = backend().delete(query)
+    case result do
+      {:ok, %{uuid: uuid}} -> Memelex.Fluxus.event({:tidbit_deleted, uuid})
+      _ -> :ok
+    end
+    result
+  end
 
   @doc "Sync memex:// links found in a tidbit's content. Parses links and updates link/backlink references."
   def sync_links(%Memelex.TidBit{} = tidbit) do
