@@ -311,7 +311,7 @@ defmodule Memelex.Environment do
     #   created_at: DateTime.utc_now(),
     #   metadata: %{},
     #   my_modz: JediLuke,
-    #   memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke",
+    #   memex_directory: "/path/to/memex/JediLuke",
     #   backups_directory: nil
     # }
 

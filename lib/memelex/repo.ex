@@ -74,15 +74,16 @@ defmodule Memelex.Repo do
     end
   end
 
-  # Resolve the migrations directory from the loaded module's beam path.
-  # `Application.app_dir(:memelex, ...)` is unreliable because path-deps
-  # can have stale priv dirs in the parent project's _build. Going through
-  # the beam location always points at the build that's actually loaded.
+  # Resolve the migrations directory from the loaded build: the app's priv
+  # dir, or failing that the one beside the loaded module's beam
+  # (`Application.app_dir(:memelex, ...)` is unreliable because path-deps
+  # can have stale priv dirs in the parent project's _build). No path on
+  # one particular machine is tried: if neither exists, the build is broken
+  # and the raise says so.
   defp migrations_path do
     candidates = [
       Application.app_dir(:memelex, "priv/repo/migrations"),
-      beam_relative_path(),
-      Path.expand("~/workbench/flx/memelex/priv/repo/migrations")
+      beam_relative_path()
     ]
 
     Enum.find(candidates, &File.exists?/1) ||

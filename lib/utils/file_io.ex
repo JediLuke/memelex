@@ -157,8 +157,8 @@ defmodule Memelex.Utils.FileIO do
 end
 
 # env = %{
-#   backups_directory: "/home/jedi/Telamon/telamon-home-backup/memex/backups/Rob",
-#   memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/Rob",
+#   backups_directory: "/path/to/memex/backups/Rob",
+#   memex_directory: "/path/to/memex/Rob",
 #   my_modz: :Rob,
 #   name: "Rob"
 # }
