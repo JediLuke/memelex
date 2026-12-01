@@ -51,7 +51,7 @@ defmodule Memelex.WikiSqlite do
     query = from(t in Tidbit, order_by: fragment("rowid"))
     query = if include_deleted, do: query, else: from(t in query, where: t.deleted == false)
 
-    Repo.all(query) |> Enum.map(&hydrate/1)
+    Repo.all(query) |> hydrate_all()
   end
 
   @doc "Find tidbits by tag (exact match)."
@@ -61,7 +61,7 @@ defmodule Memelex.WikiSqlite do
       where: tg.tag == ^tag and t.deleted == false
     )
     |> Repo.all()
-    |> Enum.map(&hydrate/1)
+    |> hydrate_all()
   end
 
   @doc """
@@ -82,7 +82,7 @@ defmodule Memelex.WikiSqlite do
     |> text_query()
     |> text_order(text)
     |> Repo.all()
-    |> Enum.map(&hydrate/1)
+    |> hydrate_all()
   end
 
   @doc """
@@ -99,7 +99,7 @@ defmodule Memelex.WikiSqlite do
       |> text_order(text)
       |> limit(^limit)
       |> Repo.all()
-      |> Enum.map(&hydrate/1)
+      |> hydrate_all()
 
     {tidbits, total}
   end
@@ -123,7 +123,7 @@ defmodule Memelex.WikiSqlite do
       |> text_order(text)
       |> limit(^limit)
       |> Repo.all()
-      |> Enum.map(&hydrate/1)
+      |> hydrate_all()
 
     {tidbits, total}
   end
@@ -140,7 +140,7 @@ defmodule Memelex.WikiSqlite do
       limit: ^limit
     )
     |> Repo.all()
-    |> Enum.map(&hydrate/1)
+    |> hydrate_all()
   end
 
   @doc """
@@ -361,29 +361,89 @@ defmodule Memelex.WikiSqlite do
   # ── Hydration: row → %TidBit{} ─────────────────────────────────────────
 
   defp hydrate(%Tidbit{} = row) do
-    tags = from(tg in Tag, where: tg.tidbit_uuid == ^row.uuid, select: tg.tag) |> Repo.all()
-    link_rows = from(l in Link, where: l.from_uuid == ^row.uuid) |> Repo.all()
-    backlink_rows = from(l in Link, where: l.to_uuid == ^row.uuid) |> Repo.all()
+    [tidbit] = hydrate_all([row])
+    tidbit
+  end
 
+  # Hydrates a row set with one query each for tags, links, backlinks and the
+  # titles at the links' other ends (in chunks that keep under SQLite's bound
+  # on query parameters), however many rows: per-row queries made `all/1`
+  # cost 3-4 queries a tidbit (Merlinex M-65). Each tidbit's tags come in tag
+  # order and its links and backlinks in the order they were stored, as the
+  # one-tidbit queries this replaced returned them.
+  defp hydrate_all([]), do: []
+
+  defp hydrate_all(rows) do
+    uuids = Enum.map(rows, & &1.uuid)
+
+    tags =
+      uuids
+      |> in_chunks(fn chunk ->
+        from(tg in Tag,
+          where: tg.tidbit_uuid in ^chunk,
+          order_by: [tg.tidbit_uuid, tg.tag],
+          select: {tg.tidbit_uuid, tg.tag}
+        )
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    link_rows =
+      uuids
+      |> in_chunks(fn chunk -> from(l in Link, where: l.from_uuid in ^chunk, order_by: fragment("rowid")) end)
+      |> Enum.group_by(& &1.from_uuid)
+
+    backlink_rows =
+      uuids
+      |> in_chunks(fn chunk -> from(l in Link, where: l.to_uuid in ^chunk, order_by: fragment("rowid")) end)
+      |> Enum.group_by(& &1.to_uuid)
+
+    title_map = link_titles(rows, link_rows, backlink_rows)
+
+    Enum.map(rows, fn row ->
+      build_tidbit(
+        row,
+        Map.get(tags, row.uuid, []),
+        Map.get(link_rows, row.uuid, []),
+        Map.get(backlink_rows, row.uuid, []),
+        title_map
+      )
+    end)
+  end
+
+  # The title of every tidbit at the other end of a link: the rows' own,
+  # and one query for the ones outside the row set (deleted ones included).
+  defp link_titles(rows, link_rows, backlink_rows) do
+    own = Map.new(rows, &{&1.uuid, &1.title})
+
+    others =
+      (Enum.flat_map(link_rows, fn {_, ls} -> Enum.map(ls, & &1.to_uuid) end) ++
+         Enum.flat_map(backlink_rows, fn {_, ls} -> Enum.map(ls, & &1.from_uuid) end))
+      |> Enum.uniq()
+      |> Enum.reject(&Map.has_key?(own, &1))
+
+    others
+    |> in_chunks(fn chunk -> from(t in Tidbit, where: t.uuid in ^chunk, select: {t.uuid, t.title}) end)
+    |> Map.new()
+    |> Map.merge(own)
+  end
+
+  @in_chunk 500
+
+  defp in_chunks([], _query), do: []
+
+  defp in_chunks(uuids, query) do
+    uuids
+    |> Enum.chunk_every(@in_chunk)
+    |> Enum.flat_map(&Repo.all(query.(&1)))
+  end
+
+  defp build_tidbit(%Tidbit{} = row, tags, link_rows, backlink_rows, title_map) do
     # API contract: links/backlinks are `[%{uuid, title, kind, created}]`.
     # `uuid` and `title` are the other end (what LinkSync and the renderer
     # expect); `kind` is what the edge means ("" when untyped) and must ride
     # along, because `save_links/2` rewrites a tidbit's links from this list on
-    # every save. Resolve titles in a single batched query keyed by the
-    # referenced UUID — outgoing links use `to_uuid`, backlinks use `from_uuid`.
-    referenced_uuids =
-      (Enum.map(link_rows, & &1.to_uuid) ++ Enum.map(backlink_rows, & &1.from_uuid))
-      |> Enum.uniq()
-
-    title_map =
-      if referenced_uuids == [] do
-        %{}
-      else
-        from(t in Tidbit, where: t.uuid in ^referenced_uuids, select: {t.uuid, t.title})
-        |> Repo.all()
-        |> Map.new()
-      end
-
+    # every save. Outgoing links name their `to_uuid`, backlinks their
+    # `from_uuid`.
     links =
       Enum.map(link_rows, fn l ->
         %{uuid: l.to_uuid, title: Map.get(title_map, l.to_uuid), kind: l.kind || "", created: l.created}
