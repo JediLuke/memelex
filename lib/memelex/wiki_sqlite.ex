@@ -66,8 +66,9 @@ defmodule Memelex.WikiSqlite do
 
   @doc """
   Find tidbits that hold every word of `text` (split on whitespace), each
-  in the title or the body, in any order, case-insensitively (SQLite's LIKE:
-  ASCII letters fold case, others match exactly): `shed roof` finds "Shed:
+  in the title or the body, in any order, case-insensitively (`ünï` finds
+  "Ünïcödé" as `shed` finds "Shed"; a letter whose other case is not one
+  letter, as `ß`, matches exactly): `shed roof` finds "Shed:
   roof" and a "garden shed" whose body says "roof". A word matches inside a
   longer word, as one word always has. Tidbits whose title holds every word
   come first, then the rest, each sorted by title. Deleted tidbits are left
@@ -168,34 +169,37 @@ defmodule Memelex.WikiSqlite do
   # JSON (a list, a number) has no text to match.
   defp text_query(text) do
     text
-    |> like_patterns()
-    |> Enum.reduce(from(t in Tidbit, where: t.deleted == false), fn pattern, query ->
-      from(t in query,
-        where:
-          fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern) or
-            fragment(
-              """
-              (CASE WHEN json_valid(?) THEN
-                 CASE json_type(?)
-                   WHEN 'text' THEN json_extract(?, '$')
-                   WHEN 'object' THEN
-                     (CASE WHEN json_type(?, '$.name') = 'text' THEN json_extract(?, '$.name') ELSE '' END)
-                     || char(10) ||
-                     (CASE WHEN json_type(?, '$.description') = 'text' THEN json_extract(?, '$.description') ELSE '' END)
-                 END
-               ELSE ? END) LIKE ? ESCAPE '\\'
-              """,
-              t.data,
-              t.data,
-              t.data,
-              t.data,
-              t.data,
-              t.data,
-              t.data,
-              t.data,
-              ^pattern
-            )
-      )
+    |> words()
+    |> Enum.reduce(from(t in Tidbit, where: t.deleted == false), fn word, query ->
+      body =
+        dynamic(
+          [t],
+          fragment(
+            """
+            (CASE WHEN json_valid(?) THEN
+               CASE json_type(?)
+                 WHEN 'text' THEN json_extract(?, '$')
+                 WHEN 'object' THEN
+                   (CASE WHEN json_type(?, '$.name') = 'text' THEN json_extract(?, '$.name') ELSE '' END)
+                   || char(10) ||
+                   (CASE WHEN json_type(?, '$.description') = 'text' THEN json_extract(?, '$.description') ELSE '' END)
+               END
+             ELSE ? END)
+            """,
+            t.data,
+            t.data,
+            t.data,
+            t.data,
+            t.data,
+            t.data,
+            t.data,
+            t.data
+          )
+        )
+
+      title_holds = holds(dynamic([t], t.title), word)
+      body_holds = holds(body, word)
+      from(t in query, where: ^dynamic([t], ^title_holds or ^body_holds))
     end)
   end
 
@@ -203,23 +207,66 @@ defmodule Memelex.WikiSqlite do
   # word orders by title alone: its `dynamic(true)` would reach SQLite as
   # `ORDER BY 1`, which sorts by the first column (the uuid), not a constant.
   defp text_order(query, text) do
-    case like_patterns(text) do
+    case words(text) do
       [] ->
         from(t in query, order_by: [asc: t.title])
 
       [first | rest] ->
         title_holds_all =
-          Enum.reduce(rest, dynamic([t], fragment("? LIKE ? ESCAPE '\\'", t.title, ^first)), fn pattern, acc ->
-            dynamic([t], ^acc and fragment("? LIKE ? ESCAPE '\\'", t.title, ^pattern))
+          Enum.reduce(rest, holds(dynamic([t], t.title), first), fn word, acc ->
+            title_holds = holds(dynamic([t], t.title), word)
+            dynamic([t], ^acc and ^title_holds)
           end)
 
         from(t in query, order_by: ^[desc: title_holds_all, asc: :title])
     end
   end
 
-  defp like_patterns(text), do: text |> String.split() |> Enum.map(&like_pattern/1)
+  # A query word: its LIKE pattern and the letters LIKE would not fold.
+  # SQLite's LIKE folds case for A–Z only (Merlinex F-131: `ünïcödé` missed
+  # "Ünïcödé"), so each other letter with a one-letter other case goes into
+  # the pattern lower-cased, and `holds/2` lowers that letter (and only it)
+  # in the column with `replace` before the LIKE. A letter whose case change
+  # is not one letter each way (`ß`/`SS`, `İ`) stays as typed and matches
+  # exactly, as before.
+  defp words(text), do: text |> String.split() |> Enum.map(&word/1)
 
-  defp like_pattern(text), do: "%" <> escape_like(text) <> "%"
+  defp word(text) do
+    {chars, folds} =
+      text
+      |> String.codepoints()
+      |> Enum.map_reduce(MapSet.new(), fn char, folds ->
+        case fold(char) do
+          {upper, lower} -> {lower, MapSet.put(folds, {upper, lower})}
+          nil -> {char, folds}
+        end
+      end)
+
+    {"%" <> escape_like(Enum.join(chars)) <> "%", Enum.sort(folds)}
+  end
+
+  defp fold(<<c::utf8>>) when c < 128, do: nil
+
+  defp fold(char) do
+    lower = String.downcase(char)
+    upper = String.upcase(char)
+
+    if lower != upper and String.length(lower) == 1 and String.length(upper) == 1 and
+         String.downcase(upper) == lower and String.upcase(lower) == upper do
+      {upper, lower}
+    end
+  end
+
+  # `column` holds the word: the word's non-ASCII letters lowered in it,
+  # then LIKE (which folds A–Z itself).
+  defp holds(column, {pattern, folds}) do
+    folded =
+      Enum.reduce(folds, column, fn {upper, lower}, acc ->
+        dynamic(fragment("replace(?, ?, ?)", ^acc, ^upper, ^lower))
+      end)
+
+    dynamic(fragment("? LIKE ? ESCAPE '\\'", ^folded, ^pattern))
+  end
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
