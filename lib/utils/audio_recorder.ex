@@ -53,18 +53,23 @@ defmodule Memelex.Utils.AudioRecorderServer do
   #   end
   # end
 
+  @doc """
+  Where a voice memo called `title` is recorded: the `voice_memos` directory
+  of the memex at `memex_dir`. A memex must be loaded; there is no default.
+  """
+  def voice_memo_path(memex_dir, title) when is_binary(memex_dir) and is_binary(title) do
+    # TODO maybe need to handle spaces here better??
+    Path.join([memex_dir, "voice_memos", title <> ".wav"])
+  end
+
   @impl true
-  @voice_memo_directory "/home/jedi/Telamon/telamon-home-backup/memex/SammyDemo/voice_memos"
   def handle_call({:start_recording, title}, _from, state) do
     if state.recording? do
       {:reply, {:error, "Recording is already in progress"}, state}
     else
-      if not File.exists?(@voice_memo_directory) do
-        File.mkdir_p(@voice_memo_directory)
-      end
+      filepath = voice_memo_path(Memelex.Utils.ToolBag.memex_directory(), title)
+      File.mkdir_p!(Path.dirname(filepath))
 
-      # TODO maybe need to handle spaces here better??
-      filepath = "#{@voice_memo_directory}/#{title}.wav"
       task = start_recording_task(filepath)
       Process.send_after(self(), :timeout, @max_recording_duration)
 
