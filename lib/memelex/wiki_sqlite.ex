@@ -197,8 +197,8 @@ defmodule Memelex.WikiSqlite do
           )
         )
 
-      title_holds = holds(dynamic([t], t.title), word)
-      body_holds = holds(body, word)
+      title_holds = holds_any(dynamic([t], t.title), word)
+      body_holds = holds_any(body, word)
       from(t in query, where: ^dynamic([t], ^title_holds or ^body_holds))
     end)
   end
@@ -213,8 +213,8 @@ defmodule Memelex.WikiSqlite do
 
       [first | rest] ->
         title_holds_all =
-          Enum.reduce(rest, holds(dynamic([t], t.title), first), fn word, acc ->
-            title_holds = holds(dynamic([t], t.title), word)
+          Enum.reduce(rest, holds_any(dynamic([t], t.title), first), fn word, acc ->
+            title_holds = holds_any(dynamic([t], t.title), word)
             dynamic([t], ^acc and ^title_holds)
           end)
 
@@ -236,13 +236,24 @@ defmodule Memelex.WikiSqlite do
   # one substring with the quotes dropped (Merlinex F-130, Q-016 A:
   # `"garden shed"` finds "Project: garden shed"). A lone or unbalanced `"`,
   # or one inside a word (`said"hi"`), stays a character to find.
+  #
+  # A word is a list of forms, any of which may match: its composed (NFC)
+  # and its decomposed (NFD) Unicode form when they differ (Merlinex F-336:
+  # `école` pasted as `e` + U+0301 found nothing stored as `é`, and the other
+  # way round). Stored text is not changed; the query looks for both.
   defp words(text) do
     ~r/(?<!\S)"([^"]*\S[^"]*)"(?!\S)|(\S+)/u
     |> Regex.scan(text, capture: :all_but_first)
     |> Enum.map(fn
-      [phrase] -> word(phrase)
-      ["", plain] -> word(plain)
+      [phrase] -> forms(phrase)
+      ["", plain] -> forms(plain)
     end)
+  end
+
+  defp forms(text) do
+    [String.normalize(text, :nfc), String.normalize(text, :nfd)]
+    |> Enum.uniq()
+    |> Enum.map(&word/1)
   end
 
   defp word(text) do
@@ -269,6 +280,14 @@ defmodule Memelex.WikiSqlite do
          String.downcase(upper) == lower and String.upcase(lower) == upper do
       {upper, lower}
     end
+  end
+
+  # `column` holds one of the word's forms.
+  defp holds_any(column, [form | others]) do
+    Enum.reduce(others, holds(column, form), fn other, acc ->
+      other_holds = holds(column, other)
+      dynamic([t], ^acc or ^other_holds)
+    end)
   end
 
   # `column` holds the word: the word's non-ASCII letters lowered in it,
