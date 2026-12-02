@@ -229,7 +229,21 @@ defmodule Memelex.WikiSqlite do
   # in the column with `replace` before the LIKE. A letter whose case change
   # is not one letter each way (`ß`/`SS`, `İ`) stays as typed and matches
   # exactly, as before.
-  defp words(text), do: text |> String.split() |> Enum.map(&word/1)
+  #
+  # A query's words are split at whitespace, except that a balanced `"…"`
+  # standing as its own word (a space or the query's edge on either side)
+  # is one phrase: the text between the quotes, spaces included, matched as
+  # one substring with the quotes dropped (Merlinex F-130, Q-016 A:
+  # `"garden shed"` finds "Project: garden shed"). A lone or unbalanced `"`,
+  # or one inside a word (`said"hi"`), stays a character to find.
+  defp words(text) do
+    ~r/(?<!\S)"([^"]*\S[^"]*)"(?!\S)|(\S+)/u
+    |> Regex.scan(text, capture: :all_but_first)
+    |> Enum.map(fn
+      [phrase] -> word(phrase)
+      ["", plain] -> word(plain)
+    end)
+  end
 
   defp word(text) do
     {chars, folds} =
