@@ -106,17 +106,24 @@ defmodule Memelex.WikiSqlite do
   end
 
   @doc """
-  `search/2` within one tag: the first `limit` tidbits that carry `tag`
+  `search/2` within a tag: the first `limit` tidbits that carry `tag`
   (exact match, as `find_all(tagged: tag)`) and hold every word of `text`,
   in `find_all/1`'s order, and how many match in all: `{tidbits, total}`.
-  Text with no word lists the whole tag by title. The tag and the words are
-  one query, so only those `limit` are read and hydrated, however large
-  the tag or the memex.
+  `tag` may be a list of tags: a tidbit must carry every one of them (each
+  narrows, as each word does; Merlinex F-342). Text with no word lists the
+  whole tag by title. The tags and the words are one query, so only those
+  `limit` are read and hydrated, however large the tag or the memex.
   """
-  def search_tagged(tag, text, limit)
-      when is_binary(tag) and is_binary(text) and is_integer(limit) and limit >= 0 do
-    tagged_uuids = from(tg in Tag, where: tg.tag == ^tag, select: tg.tidbit_uuid)
-    query = from(t in text_query(text), where: t.uuid in subquery(tagged_uuids))
+  def search_tagged(tag, text, limit) when is_binary(tag), do: search_tagged([tag], text, limit)
+
+  def search_tagged([_ | _] = tags, text, limit)
+      when is_binary(text) and is_integer(limit) and limit >= 0 do
+    query =
+      Enum.reduce(tags, text_query(text), fn tag, query when is_binary(tag) ->
+        tagged_uuids = from(tg in Tag, where: tg.tag == ^tag, select: tg.tidbit_uuid)
+        from(t in query, where: t.uuid in subquery(tagged_uuids))
+      end)
+
     total = Repo.aggregate(query, :count)
 
     tidbits =
