@@ -10,12 +10,14 @@ defmodule Memelex.Utils.EnviroTools do
   `config :memelex, home_dir:` when set, so a test instance keeps them under
   its own directory, else the user's home (Merlinex M-19).
   """
-  def home_dir do
-    case Application.fetch_env(:memelex, :home_dir) do
-      {:ok, dir} when is_binary(dir) -> dir
-      :error -> System.user_home!()
-    end
-  end
+  def home_dir, do: home_dir(Application.fetch_env(:memelex, :home_dir))
+
+  @doc """
+  The home for a `home_dir` setting as `Application.fetch_env/2` returns it,
+  so a test can pin each case without changing the running node's config.
+  """
+  def home_dir({:ok, dir}) when is_binary(dir), do: dir
+  def home_dir(:error), do: System.user_home!()
 
   def start_new_memex do
     Logger.info("creating a new Memex environment...")
