@@ -265,21 +265,6 @@ defmodule Memelex.Environment do
     {:noreply, %{state | async_task_ref: nil}}
   end
 
-  def start_jediluke do
-    env = %__MODULE__{
-      owner: "JediLuke",
-      name: "JediLuke",
-      created_at: DateTime.utc_now(),
-      metadata: %{},
-      my_modz: JediLuke,
-      memex_directory: "/home/jedi/Telamon/telamon-home-backup/memex/JediLuke",
-      backups_directory: nil
-    }
-
-    # :ok = build_environment(%{memex_directory: memex_dir})
-    Memelex.App.EnvironmentSupervisor.start_env(env)
-  end
-
   # this is a default placeholder
   def load_memex(memex_env), do: load_memex_dir(memex_env)
 
