@@ -19,7 +19,7 @@ defmodule Memelex.WikiSqliteSearchRankTest do
   end
 
   test "a title starting with the query comes before an earlier title that only holds its words" do
-    tag = "rk#{System.unique_integer([:positive])}"
+    tag = "qk#{System.unique_integer([:positive])}"
     note("Shed#{tag}: frame")
     note("Shed#{tag}: roof")
     note("Shed#{tag}: footings", "corrugated")
