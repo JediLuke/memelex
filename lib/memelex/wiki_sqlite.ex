@@ -225,7 +225,20 @@ defmodule Memelex.WikiSqlite do
             dynamic([t], ^acc and ^title_holds)
           end)
 
-        from(t in query, order_by: ^[desc: title_holds_all, asc: :title])
+        whole = String.trim(text)
+        title_is = holds_any(dynamic([t], t.title), forms(whole, :equal))
+        title_starts = holds_any(dynamic([t], t.title), forms(whole, :prefix))
+        title_holds_whole = holds_any(dynamic([t], t.title), forms(whole, :substring))
+
+        from(t in query,
+          order_by: ^[
+            desc: title_is,
+            desc: title_starts,
+            desc: title_holds_whole,
+            desc: title_holds_all,
+            asc: :title
+          ]
+        )
     end
   end
 
@@ -252,18 +265,22 @@ defmodule Memelex.WikiSqlite do
     ~r/(?<!\S)"([^"]*\S[^"]*)"(?!\S)|(\S+)/u
     |> Regex.scan(text, capture: :all_but_first)
     |> Enum.map(fn
-      [phrase] -> forms(phrase)
-      ["", plain] -> forms(plain)
+      [phrase] -> forms(phrase, :substring)
+      ["", plain] -> forms(plain, :substring)
     end)
   end
 
-  defp forms(text) do
+  # `shape` places the text in the title or body: anywhere (`:substring`,
+  # a query word), at the start (`:prefix`) or as all of it (`:equal`); the
+  # last two only rank a search's results (Merlinex F-439: "Shed: r" listed
+  # "Shed: frame" before "Shed: roof").
+  defp forms(text, shape) do
     [String.normalize(text, :nfc), String.normalize(text, :nfd)]
     |> Enum.uniq()
-    |> Enum.map(&word/1)
+    |> Enum.map(&word(&1, shape))
   end
 
-  defp word(text) do
+  defp word(text, shape) do
     {chars, folds} =
       text
       |> String.codepoints()
@@ -274,8 +291,12 @@ defmodule Memelex.WikiSqlite do
         end
       end)
 
-    {"%" <> escape_like(Enum.join(chars)) <> "%", Enum.sort(folds)}
+    {like_shape(escape_like(Enum.join(chars)), shape), Enum.sort(folds)}
   end
+
+  defp like_shape(escaped, :substring), do: "%" <> escaped <> "%"
+  defp like_shape(escaped, :prefix), do: escaped <> "%"
+  defp like_shape(escaped, :equal), do: escaped
 
   defp fold(<<c::utf8>>) when c < 128, do: nil
 
