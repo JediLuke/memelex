@@ -55,23 +55,24 @@ defmodule Memelex.NxModels.Mistral7B do
         # mistral = {:local, "/home/toranb/lit/out/lora_merged/Mistral-7B-v0.1"}
     # mistral = {:hf, "mistralai/Mistral-7B-Instruct-v0.1"}
 
-  # @model {:local, "/home/jedi/workbench/local_models/models/Mistral-Nemo-Instruct-2407"}
-
-  # @model {:local, "/home/jedi/workbench/local_models/models/Mistral-Nemo-Instruct-2407"}
-  @model {:local, "/home/jedi/workbench/local_models/models/Mistral-7B-Instruct-v0.3"}
+  # Where the model's weights are is the machine's business, not this
+  # library's: `config :memelex, mistral_7b_model: {:local, "/path/to/Mistral-7B-Instruct-v0.3"}`
+  # (or any Bumblebee repository, e.g. `{:hf, "mistralai/Mistral-7B-Instruct-v0.3"}`).
+  # Read when the serving starts, so a build that never serves the model needs no setting.
   def serving() do
+    model = Application.fetch_env!(:memelex, :mistral_7b_model)
 
     {:ok, model_info} =
-      Bumblebee.load_model(@model,
+      Bumblebee.load_model(model,
       type: :bf16,
       backend: {EXLA.Backend, client: :cuda}
     )
 
     {:ok, tokenizer} =
-      Bumblebee.load_tokenizer(@model)
+      Bumblebee.load_tokenizer(model)
 
     {:ok, generation_config} =
-      Bumblebee.load_generation_config(@model)
+      Bumblebee.load_generation_config(model)
 
     generation_config =
       Bumblebee.configure(generation_config, max_new_tokens: 5000)
