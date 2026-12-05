@@ -187,6 +187,25 @@ defmodule Memelex.WikiLinksTest do
       assert edges(reload(source).links) == [{target.uuid, "mentions"}]
     end
 
+    test "types the links in a collection's note as mentions, its members kept" do
+      target = new_tidbit("target")
+      member = new_tidbit("member")
+      {:ok, list} = Memelex.My.Collections.add(Memelex.My.Collections.new("a list"), member)
+      {:ok, list} = Wiki.save(%{list | data: %{list.data | description: "for #{mention(target)}"}})
+
+      :ok = LinkSync.sync_links(list)
+      assert edges(reload(list).links) == [{target.uuid, "mentions"}]
+      assert [%{kind: "mentions"}] = reload(target).backlinks
+      assert [%{"uuid" => member_uuid}] = reload(list).data.items
+      assert member_uuid == member.uuid
+      assert reload(list).data.description == "for #{mention(target)}"
+
+      {:ok, noteless} = Wiki.save(%{reload(list) | data: %{reload(list).data | description: nil}})
+      :ok = LinkSync.sync_links(noteless)
+      assert reload(list).links == []
+      assert [%{"uuid" => ^member_uuid}] = reload(list).data.items
+    end
+
     test "counts a target mentioned twice once" do
       target = new_tidbit("target")
       source = new_tidbit("source", "#{mention(target)} and again #{mention(target)}")

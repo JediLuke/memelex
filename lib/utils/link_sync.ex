@@ -11,6 +11,7 @@ defmodule Memelex.Utils.LinkSync do
   save the target.
   """
 
+  alias Memelex.Lib.Structs.MemexConcepts.V01.Collection
   alias Memelex.Utils.LinkParser
   alias Memelex.My.Wiki
   require Logger
@@ -34,6 +35,7 @@ defmodule Memelex.Utils.LinkSync do
   def sync_links(%Memelex.TidBit{} = tidbit) do
     mentioned =
       tidbit.data
+      |> body_text()
       |> LinkParser.parse_link_uuids()
       |> Enum.uniq()
       |> Enum.filter(&match?({:ok, _}, Wiki.get(&1)))
@@ -70,7 +72,7 @@ defmodule Memelex.Utils.LinkSync do
 
     synced =
       for t <- all_tidbits,
-          has_memex_links?(t.data) or Enum.any?(t.links || [], &(kind(&1) == @mention)),
+          has_memex_links?(body_text(t.data)) or Enum.any?(t.links || [], &(kind(&1) == @mention)),
           reduce: 0 do
         count ->
           sync_links(t)
@@ -82,6 +84,12 @@ defmodule Memelex.Utils.LinkSync do
   end
 
   # ── Private ──────────────────────────────────────────────────────────
+
+  # The text a tidbit's body links are written in: its data when that is
+  # text, and a collection's note (its `description`, Merlinex M-661) when
+  # it is a collection. Any other data holds no body links.
+  defp body_text(%Collection{description: note}), do: note
+  defp body_text(data), do: data
 
   defp edges(links) do
     links |> Enum.map(&{normalize_uuid(&1), kind(&1)}) |> MapSet.new()
