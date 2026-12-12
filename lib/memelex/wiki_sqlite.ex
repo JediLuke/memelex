@@ -137,6 +137,30 @@ defmodule Memelex.WikiSqlite do
   end
 
   @doc """
+  `search/2` within a set of tidbits: the first `limit` of the tidbits
+  whose uuid is in `uuids` that hold every word of `text`, in
+  `find_all/1`'s order, and how many match in all: `{tidbits, total}`
+  (Merlinex M-678: a search within a List, whose members are its uuids).
+  Text with no word lists every live one of them by title; an empty
+  `uuids` matches nothing. The uuids and the words are one query, so only
+  those `limit` are read and hydrated.
+  """
+  def search_in(uuids, text, limit)
+      when is_list(uuids) and is_binary(text) and is_integer(limit) and limit >= 0 do
+    query = from(t in text_query(text), where: t.uuid in ^uuids)
+    total = Repo.aggregate(query, :count)
+
+    tidbits =
+      query
+      |> text_order(text)
+      |> limit(^limit)
+      |> Repo.all()
+      |> hydrate_all()
+
+    {tidbits, total}
+  end
+
+  @doc """
   The `limit` most recently modified tidbits, newest first (a tidbit never
   modified counts from its `created`; ties by title). Deleted tidbits are
   left out. Only those `limit` are read and hydrated.

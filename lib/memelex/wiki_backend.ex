@@ -47,6 +47,10 @@ defmodule Memelex.WikiBackend do
   @callback search_tagged(tag :: binary() | [binary(), ...], text :: binary(), limit :: non_neg_integer()) ::
               {[TidBit.t()], non_neg_integer()}
 
+  @doc "`search/2` within the tidbits whose uuids are given; text with no word lists them all, by title."
+  @callback search_in(uuids :: [binary()], text :: binary(), limit :: non_neg_integer()) ::
+              {[TidBit.t()], non_neg_integer()}
+
   @doc "The `limit` most recently modified tidbits, newest first."
   @callback recent(limit :: non_neg_integer()) :: [TidBit.t()]
 

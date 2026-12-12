@@ -124,6 +124,9 @@ defmodule Memelex.My.Wiki do
   @doc "Tidbits tagged `tag` (or every tag of a list) that hold every word of `text`: `{first limit, total}` (`Memelex.WikiBackend.search_tagged/3`)."
   def search_tagged(tag, text, limit), do: backend().search_tagged(tag, text, limit)
 
+  @doc "Tidbits among `uuids` that hold every word of `text`: `{first limit, total}` (`Memelex.WikiBackend.search_in/3`)."
+  def search_in(uuids, text, limit), do: backend().search_in(uuids, text, limit)
+
   @doc "The `limit` most recently modified tidbits, newest first (`Memelex.WikiBackend.recent/1`)."
   def recent(limit), do: backend().recent(limit)
 
