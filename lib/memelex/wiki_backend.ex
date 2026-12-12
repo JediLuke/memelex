@@ -51,6 +51,9 @@ defmodule Memelex.WikiBackend do
   @callback search_in(uuids :: [binary()], text :: binary(), limit :: non_neg_integer()) ::
               {[TidBit.t()], non_neg_integer()}
 
+  @doc "The deleted tidbits titled exactly `title`, the most recently deleted first."
+  @callback deleted_titled(title :: binary()) :: [TidBit.t()]
+
   @doc "The `limit` most recently modified tidbits, newest first."
   @callback recent(limit :: non_neg_integer()) :: [TidBit.t()]
 

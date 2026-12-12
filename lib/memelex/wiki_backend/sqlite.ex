@@ -31,6 +31,9 @@ defmodule Memelex.WikiBackend.Sqlite do
   def search_in(uuids, text, limit), do: WikiSqlite.search_in(uuids, text, limit)
 
   @impl true
+  def deleted_titled(title) when is_binary(title), do: WikiSqlite.deleted_titled(title)
+
+  @impl true
   def recent(limit), do: WikiSqlite.recent(limit)
 
   @impl true

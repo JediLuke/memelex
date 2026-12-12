@@ -161,6 +161,22 @@ defmodule Memelex.WikiSqlite do
   end
 
   @doc """
+  The deleted tidbits titled exactly `title`, the most recently deleted
+  first (Merlinex M-697: a `[[Title]]` link whose tidbit was deleted opens
+  that row, with Restore). memelex deletes softly, so the row keeps its
+  title, body and tags; `all/1` and the searches leave it out. Only rows of
+  that title are read and hydrated.
+  """
+  def deleted_titled(title) when is_binary(title) do
+    from(t in Tidbit,
+      where: t.deleted == true and t.title == ^title,
+      order_by: [desc: t.deleted_at, desc: fragment("rowid")]
+    )
+    |> Repo.all()
+    |> hydrate_all()
+  end
+
+  @doc """
   The `limit` most recently modified tidbits, newest first (a tidbit never
   modified counts from its `created`; ties by title). Deleted tidbits are
   left out. Only those `limit` are read and hydrated.

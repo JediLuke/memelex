@@ -127,6 +127,9 @@ defmodule Memelex.My.Wiki do
   @doc "Tidbits among `uuids` that hold every word of `text`: `{first limit, total}` (`Memelex.WikiBackend.search_in/3`)."
   def search_in(uuids, text, limit), do: backend().search_in(uuids, text, limit)
 
+  @doc "The deleted tidbits titled exactly `title`, the most recently deleted first (`Memelex.WikiBackend.deleted_titled/1`)."
+  def deleted_titled(title), do: backend().deleted_titled(title)
+
   @doc "The `limit` most recently modified tidbits, newest first (`Memelex.WikiBackend.recent/1`)."
   def recent(limit), do: backend().recent(limit)
 
