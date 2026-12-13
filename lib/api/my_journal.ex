@@ -118,6 +118,30 @@ defmodule Memelex.My.Journal do
     journal_entry_file
   end
 
+  @doc """
+  The day a Journal entry file is about, read back from the path
+  `journal_entry_filepath/1` gives it (`…/journal/<year>/<Month>/<dd>-<Ddd>.txt`):
+  `{:ok, %Date{}}`, or `:error` for a path not in that shape. Lives beside the
+  writer so the two stay in step (Merlinex's My Journal dates its rows by it).
+  """
+  def entry_date(path) when is_binary(path) do
+    with [_, year, month, day] <-
+           Regex.run(~r"/(\d{4})/([A-Za-z]+)/(\d{2})-[A-Za-z]{3}\.txt$", path),
+         {:ok, month_number} <- month_number(month),
+         {:ok, date} <- Date.new(String.to_integer(year), month_number, String.to_integer(day)) do
+      {:ok, date}
+    else
+      _ -> :error
+    end
+  end
+
+  defp month_number(name) do
+    case Enum.find(1..12, &(GregorianCalendar.month_name(&1) == name)) do
+      nil -> :error
+      number -> {:ok, number}
+    end
+  end
+
   # NOTE: Filter on both atom and String keys here (why?)
   # def open(%{data: %{filepath: page}}) when is_bitstring(page) do
   #   Memelex.Utils.ToolBag.open_external_textfile(page)
